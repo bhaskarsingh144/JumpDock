@@ -39,7 +39,9 @@ public static class JumpLists
         new Entry("Lens", JumpSource.AppHistory),
         new Entry("Termius", JumpSource.AppHistory),
         // Windows destinations only (no AppRecents collector)
-        new Entry("Cursor", JumpSource.WindowsDest)
+        new Entry("Cursor", JumpSource.WindowsDest),
+        new Entry("PotPlayer", JumpSource.WindowsDest),
+        new Entry("VLC", JumpSource.WindowsDest)
     };
 
     public static string[] Names()

@@ -15,6 +15,10 @@ internal static class JumpListsTests
         Expect(JumpSource.AppHistory, JumpLists.SourceOf("IntelliJ IDEA"), "IntelliJ AppHistory");
         Expect(JumpSource.WindowsDest, JumpLists.SourceOf("Cursor"), "Cursor WindowsDest");
         Expect(JumpSource.WindowsDest, JumpLists.SourceOf("cursor"), "Cursor case-insensitive");
+        Expect(JumpSource.WindowsDest, JumpLists.SourceOf("PotPlayer"), "PotPlayer WindowsDest");
+        Expect(JumpSource.WindowsDest, JumpLists.SourceOf("VLC"), "VLC WindowsDest");
+        Expect(true, JumpLists.CanRefresh("PotPlayer"), "CanRefresh PotPlayer");
+        Expect(true, JumpLists.CanRefresh("VLC"), "CanRefresh VLC");
         Expect(JumpSource.None, JumpLists.SourceOf("Edge"), "Edge None");
         Expect(JumpSource.None, JumpLists.SourceOf("Teams"), "Teams None");
         Expect(JumpSource.None, JumpLists.SourceOf(""), "empty None");
