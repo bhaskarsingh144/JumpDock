@@ -419,6 +419,22 @@ public static class AppCatalog
             Icon("Jira.png", "Jira.ico"), "Jira"));
         Add(list, Lnk("confluence", "Confluence", "Web", "Confluence", false,
             Icon("Confluence.png", "Confluence.ico"), "Confluence"));
+        Add(list, Exe("vlc", "VLC", "Multimedia", "VLC", false,
+            new string[]
+            {
+                Path.Combine(programs, @"VideoLAN\VLC\vlc.exe"),
+                Path.Combine(programsX86, @"VideoLAN\VLC\vlc.exe")
+            },
+            Icon("VLC.png", "VLC.ico"), "VLC media player", "VLC"));
+        Add(list, Exe("potplayer", "PotPlayer", "Multimedia", "PotPlayer", false,
+            new string[]
+            {
+                Path.Combine(programs, @"DAUM\PotPlayer\PotPlayerMini64.exe"),
+                Path.Combine(programsX86, @"DAUM\PotPlayer\PotPlayerMini64.exe"),
+                Path.Combine(programs, @"DAUM\PotPlayer\PotPlayer64.exe"),
+                Path.Combine(programs, @"DAUM\PotPlayer\PotPlayer.exe")
+            },
+            Icon("PotPlayer.png", "PotPlayer.ico"), "PotPlayer", "PotPlayerMini"));
     }
 
     private static void Add(List<CatalogApp> list, CatalogApp app)

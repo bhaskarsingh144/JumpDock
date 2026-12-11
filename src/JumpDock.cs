@@ -526,6 +526,12 @@ public class DockForm : Form
             _jump = null;
         }
         PlaceBar(true, true);
+        // Opportunistic reharvest so QuickBrowse / shell opens appear without full bar Reload.
+        if (JumpLists.Supports(name))
+        {
+            try { JumpListRefresh.RefreshOne(_jumps, _cfg, name); }
+            catch { }
+        }
         var jump = new JumpMenuForm(name, lnk, icon, _jumps, MenuScale, _cfg);
         _jump = jump;
         jump.FormClosed += delegate

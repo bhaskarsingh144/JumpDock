@@ -82,6 +82,8 @@ public static class AppCategories
         new Rule("skype", Communication, true),
         new Rule("spotify", Multimedia, true),
         new Rule("vlc", Multimedia, true),
+        new Rule("potplayer", Multimedia, true),
+        new Rule("potplayermini", Multimedia, true),
         new Rule("obs studio", Multimedia, true),
         new Rule("obs64", Multimedia, true),
         new Rule("obs32", Multimedia, true),

@@ -50,6 +50,19 @@ internal static class JumpListRefreshTests
             // Registry contract used by Refresh
             Expect(JumpSource.WindowsDest, JumpLists.SourceOf("Cursor"), "Cursor source for Refresh");
             Expect(false, JumpLists.CanRefresh("Edge"), "Edge cannot Refresh");
+
+            Expect("VLC", WindowsJumpList.DockNameForExe("vlc.exe"), "map vlc.exe");
+            Expect("PotPlayer", WindowsJumpList.DockNameForExe("PotPlayerMini64.exe"), "map PotPlayerMini64");
+            Expect("PotPlayer", WindowsJumpList.DockNameForExe("PotPlayer64.exe"), "map PotPlayer64");
+            Expect(true, WindowsJumpList.DockNameForExe("notepad.exe") == null, "map unknown null");
+
+            store.MergeRecent("PotPlayer", new List<JumpItem>
+            {
+                Item("file", "clip", @"C:\Videos\clip.mp4")
+            });
+            int potBefore = store.For("PotPlayer").recent.Count;
+            JumpListRefresh.RefreshOne(store, null, "PotPlayer");
+            Expect(true, store.For("PotPlayer").recent.Count >= potBefore, "PotPlayer empty harvest keeps seed");
         }
         finally
         {
@@ -105,6 +118,20 @@ internal static class JumpListRefreshTests
         {
             _failed++;
             Console.WriteLine("  FAIL  {0}: expected {1}, got {2}", name, expected, actual);
+        }
+    }
+
+    private static void Expect(string expected, string actual, string name)
+    {
+        if (string.Equals(expected, actual, StringComparison.Ordinal))
+        {
+            _passed++;
+            Console.WriteLine("  PASS  {0}", name);
+        }
+        else
+        {
+            _failed++;
+            Console.WriteLine("  FAIL  {0}: expected '{1}', got '{2}'", name, expected, actual);
         }
     }
 }

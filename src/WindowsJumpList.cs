@@ -72,6 +72,8 @@ public static class WindowsJumpList
         store.TrimRecent("Lens", 40);
         store.TrimRecent("Termius", 40);
         store.TrimRecent("Cursor", 40);
+        store.TrimRecent("PotPlayer", 40);
+        store.TrimRecent("VLC", 40);
     }
 
     /// <summary>
@@ -301,6 +303,40 @@ public static class WindowsJumpList
         }
     }
 
+    /// <summary>Maps an executable file name to a dock tile name (for tests / harvest).</summary>
+    public static string DockNameForExe(string exeFileName)
+    {
+        if (string.IsNullOrEmpty(exeFileName))
+            return null;
+        string exe = Path.GetFileName(exeFileName) ?? "";
+        if (ContainsExe(exe, "idea64.exe") || ContainsExe(exe, "idea.exe"))
+            return "IntelliJ IDEA";
+        if (ContainsExe(exe, "Cursor.exe"))
+            return "Cursor";
+        if (ContainsExe(exe, "Code.exe"))
+            return "VS Code";
+        if (ContainsExe(exe, "chrome.exe"))
+            return "Chrome";
+        if (exe.IndexOf("msedge", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "Edge";
+        if (exe.IndexOf("notepad++", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "Notepad++";
+        if (exe.IndexOf("GitHubDesktop", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "GitHub Desktop";
+        if (exe.IndexOf("MongoDBCompass", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "MongoDB Compass";
+        if (ContainsExe(exe, "Lens.exe"))
+            return "Lens";
+        if (ContainsExe(exe, "explorer.exe"))
+            return "File Explorer";
+        if (ContainsExe(exe, "vlc.exe"))
+            return "VLC";
+        if (ContainsExe(exe, "PotPlayerMini64.exe") || ContainsExe(exe, "PotPlayer64.exe")
+            || ContainsExe(exe, "PotPlayerMini.exe") || ContainsExe(exe, "PotPlayer.exe"))
+            return "PotPlayer";
+        return null;
+    }
+
     private static bool MapItem(string target, string args, string desc, out string dockName, out string kind, out string itemTarget, out string title)
     {
         dockName = kind = itemTarget = title = null;
@@ -309,37 +345,20 @@ public static class WindowsJumpList
         desc = desc ?? "";
         var exe = Path.GetFileName(target) ?? "";
 
-        if (ContainsExe(exe, "idea64.exe") || ContainsExe(exe, "idea.exe"))
-            dockName = "IntelliJ IDEA";
-        else if (ContainsExe(exe, "Cursor.exe"))
-            dockName = "Cursor";
-        else if (ContainsExe(exe, "Code.exe"))
-            dockName = "VS Code";
-        else if (ContainsExe(exe, "chrome.exe"))
-            dockName = "Chrome";
-        else if (exe.IndexOf("msedge", StringComparison.OrdinalIgnoreCase) >= 0)
-            dockName = "Edge";
-        else if (exe.IndexOf("notepad++", StringComparison.OrdinalIgnoreCase) >= 0)
-            dockName = "Notepad++";
-        else if (exe.IndexOf("GitHubDesktop", StringComparison.OrdinalIgnoreCase) >= 0)
-            dockName = "GitHub Desktop";
-        else if (exe.IndexOf("MongoDBCompass", StringComparison.OrdinalIgnoreCase) >= 0)
-            dockName = "MongoDB Compass";
-        else if (ContainsExe(exe, "Lens.exe"))
-            dockName = "Lens";
-        else if (ContainsExe(exe, "explorer.exe"))
-            dockName = "File Explorer";
-        else if (!string.IsNullOrEmpty(target) && !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
-                 (Directory.Exists(target) || File.Exists(target)))
+        dockName = DockNameForExe(exe);
+        if (dockName == null)
         {
-            dockName = "File Explorer";
-            kind = Directory.Exists(target) ? "folder" : "file";
-            itemTarget = target;
-            title = JumpLaunch.DisplayNameFromTarget(kind, itemTarget);
-            return true;
-        }
-        else
+            if (!string.IsNullOrEmpty(target) && !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                (Directory.Exists(target) || File.Exists(target)))
+            {
+                dockName = "File Explorer";
+                kind = Directory.Exists(target) ? "folder" : "file";
+                itemTarget = target;
+                title = JumpLaunch.DisplayNameFromTarget(kind, itemTarget);
+                return true;
+            }
             return false;
+        }
 
         string pathFromArgs = ExtractPathArg(args);
         string urlFromArgs = ExtractUrl(args);

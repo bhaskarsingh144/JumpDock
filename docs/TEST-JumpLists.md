@@ -10,6 +10,7 @@
 | App | Source | Steps | Expected |
 | --- | --- | --- | --- |
 | Cursor | WindowsDest | Right-click → Refresh | Recents stay or grow from Windows destinations; **never wipe to empty** if harvest fails |
+| PotPlayer / VLC | WindowsDest | Pin tile → open video from QuickBrowse or Explorer → open jump menu | Recents include that file (menu open reharvests); Refresh never wipes on empty |
 | VS Code | AppHistory | Refresh | Recents from VS Code storage; pins kept |
 | IntelliJ IDEA | AppHistory | Refresh | Recents from IDE; pins kept |
 | Chrome | AppHistory | Refresh | Recents + hub pins; pins kept |
@@ -40,3 +41,12 @@
 | --- | --- | --- |
 | 1 | Open folders in Cursor so taskbar jump list has entries | — |
 | 2 | Dock Cursor → Refresh | Same folders appear when Windows destinations exist |
+
+## QuickBrowse → Windows → JumpDock (media)
+
+| # | Steps | Expected |
+| --- | --- | --- |
+| 1 | Pin PotPlayer and/or VLC on JumpDock | Tiles present |
+| 2 | In QuickBrowse, Open / Open with a `.mp4` in that player | File opens |
+| 3 | Open JumpDock jump menu for that tile (no full Reload required) | Recent includes the video |
+| 4 | Confirm Windows taskbar jump list for the same player also lists it | Parity with shell |
