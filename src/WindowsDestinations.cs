@@ -16,6 +16,7 @@ public static class WindowsDestinations
         public string Target;
         public string Arguments;
         public string Description;
+        public string IconLocation;
     }
 
     public sealed class DestinationFile
@@ -26,6 +27,8 @@ public static class WindowsDestinations
         // Raw URLs / paths scraped from DestList (and lnk) stream bytes.
         public List<string> ExtraUrls = new List<string>();
         public List<string> ExtraPaths = new List<string>();
+        // All storage stream names (debug / diagnostics).
+        public List<string> StreamNames = new List<string>();
     }
 
     public sealed class AppIdentity
@@ -243,6 +246,139 @@ public static class WindowsDestinations
         return list;
     }
 
+    /// <summary>
+    /// Convert entries of files already known to belong to the app (resolved by
+    /// AppID). Every entry maps to an item — no exe/content matching. Works for
+    /// both automatic (recent docs) and custom (tasks/pins) destination files.
+    /// </summary>
+    public static JumpList ConvertOwned(AppIdentity app, List<DestinationFile> files)
+    {
+        var list = new JumpList();
+        if (app == null || files == null)
+            return list;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            if (file == null || file.Entries == null)
+                continue;
+            // Order entries by the DestList stream sequence — that is the MRU
+            // order the taskbar jump list displays. Entries missing from
+            // DestList keep their relative order after the listed ones.
+            var order = DestListOrder(file);
+            var indexed = new List<KeyValuePair<int, DestinationEntry>>();
+            for (int i = 0; i < file.Entries.Count; i++)
+                indexed.Add(new KeyValuePair<int, DestinationEntry>(i, file.Entries[i]));
+            indexed.Sort(delegate(KeyValuePair<int, DestinationEntry> a, KeyValuePair<int, DestinationEntry> b)
+            {
+                int c = OrderOf(order, a.Value).CompareTo(OrderOf(order, b.Value));
+                return c != 0 ? c : a.Key.CompareTo(b.Key);
+            });
+            foreach (var pair in indexed)
+            {
+                var e = pair.Value;
+                if (e == null)
+                    continue;
+                MapOwnedEntry(e, list, seen);
+            }
+        }
+        return list;
+    }
+
+    private static Dictionary<string, int> DestListOrder(DestinationFile file)
+    {
+        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (file == null || file.ExtraPaths == null)
+            return map;
+        for (int i = 0; i < file.ExtraPaths.Count; i++)
+        {
+            string p = NormalizeOrderKey(file.ExtraPaths[i]);
+            if (p.Length > 0 && !map.ContainsKey(p))
+                map[p] = i;
+        }
+        return map;
+    }
+
+    private static int OrderOf(Dictionary<string, int> order, DestinationEntry e)
+    {
+        if (order == null || order.Count == 0 || e == null)
+            return int.MaxValue;
+        string p = WindowsDestinations.ExtractPathArg(e.Arguments);
+        if (string.IsNullOrEmpty(p))
+            p = e.Target ?? "";
+        p = NormalizeOrderKey(p);
+        int idx;
+        return p.Length > 0 && order.TryGetValue(p, out idx) ? idx : int.MaxValue;
+    }
+
+    private static string NormalizeOrderKey(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return "";
+        try { return Path.GetFullPath(path.Trim().Trim('"')).ToLowerInvariant(); }
+        catch { return path.Trim().Trim('"').ToLowerInvariant(); }
+    }
+
+    private static void MapOwnedEntry(DestinationEntry e, JumpList list, HashSet<string> seen)
+    {
+        string target = e.Target ?? "";
+        string args = e.Arguments ?? "";
+        string desc = e.Description ?? "";
+        string url = ExtractUrl(args);
+        if (!string.IsNullOrEmpty(url))
+        {
+            url = JumpStrings.CleanUrl(url);
+            if (!string.IsNullOrEmpty(url))
+                AddOwned(list, seen, "url", TitleFor(desc, "url", url), url, null);
+            return;
+        }
+        string pathArg = ExtractPathArg(args);
+        if (!string.IsNullOrEmpty(pathArg) && (Directory.Exists(pathArg) || File.Exists(pathArg)))
+        {
+            bool dir = Directory.Exists(pathArg);
+            AddOwned(list, seen, dir ? "folder" : "file",
+                TitleFor(desc, dir ? "folder" : "file", pathArg), pathArg, null);
+            return;
+        }
+        if (target.Length == 0)
+            return;
+        string ext = Path.GetExtension(target) ?? "";
+        if (!ext.Equals(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Directory.Exists(target) || File.Exists(target))
+            {
+                bool dir = Directory.Exists(target);
+                AddOwned(list, seen, dir ? "folder" : "file",
+                    TitleFor(desc, dir ? "folder" : "file", target), target, null);
+            }
+            return;
+        }
+        // exe target: a launchable task — keep args so it opens faithfully.
+        if (!File.Exists(target))
+            return;
+        if (args.Length == 0 && desc.Length == 0)
+            return; // the app itself, not a jump item
+        string title = desc.Length > 0 ? desc : (Path.GetFileNameWithoutExtension(target) ?? target);
+        AddOwned(list, seen, "app", title, target, args.Length > 0 ? args : null);
+    }
+
+    private static string TitleFor(string desc, string kind, string target)
+    {
+        if (!string.IsNullOrEmpty(desc))
+            return desc;
+        return JumpLaunch.DisplayNameFromTarget(kind, target);
+    }
+
+    private static void AddOwned(JumpList list, HashSet<string> seen, string kind,
+        string title, string target, string args)
+    {
+        if (string.IsNullOrEmpty(target) || string.IsNullOrEmpty(kind))
+            return;
+        string key = target.Trim() + "\n" + (args ?? "");
+        if (!seen.Add(key))
+            return;
+        list.recent.Add(new JumpItem { kind = kind, title = title, target = target, args = args });
+    }
+
     private static void ConvertRaw(AppIdentity app, DestinationFile file, JumpList list, HashSet<string> seen)
     {
         string name = file.Name ?? "";
@@ -406,6 +542,7 @@ public static class WindowsDestinations
                 finally { Marshal.ReleaseComObject(stm); }
                 if (buf == null || buf.Length < 8)
                     continue;
+                file.StreamNames.Add(s.pwcsName ?? "");
                 file.ExtraUrls.AddRange(JumpStrings.HttpUrls(buf));
                 if (s.pwcsName == "DestList")
                 {
@@ -415,14 +552,15 @@ public static class WindowsDestinations
                 if (buf[0] != 0x4C)
                     continue;
                 seen++;
-                string target, args, desc;
-                if (!ParseLnk(shellType, shell, buf, out target, out args, out desc))
+                string target, args, desc, icon;
+                if (!ParseLnk(shellType, shell, buf, out target, out args, out desc, out icon))
                     continue;
                 file.Entries.Add(new DestinationEntry
                 {
                     Target = target,
                     Arguments = args,
-                    Description = desc
+                    Description = desc,
+                    IconLocation = icon
                 });
                 entries++;
             }
@@ -448,12 +586,93 @@ public static class WindowsDestinations
             ExtraUrls = JumpStrings.HttpUrls(buf),
             ExtraPaths = JumpStrings.WinPaths(buf)
         };
+        if (custom)
+            ParseEmbeddedLnks(buf, file);
         files.Add(file);
     }
 
-    private static bool ParseLnk(Type shellType, object shell, byte[] buf, out string target, out string args, out string desc)
+    /// <summary>
+    /// Parse the embedded .lnk entries of an existing customDestinations file
+    /// (by AppID stem). Used to preserve a app's tasks/pins across rewrites —
+    /// ICustomDestinationList.BeginList does not return user tasks.
+    /// </summary>
+    public static List<DestinationEntry> ReadCustomEntries(string appIdStem)
     {
-        target = args = desc = "";
+        var result = new List<DestinationEntry>();
+        if (string.IsNullOrEmpty(appIdStem))
+            return result;
+        string path = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            @"Microsoft\Windows\Recent\CustomDestinations",
+            appIdStem + ".customDestinations-ms");
+        byte[] buf;
+        try { buf = File.ReadAllBytes(path); }
+        catch { return result; }
+        var file = new DestinationFile { Custom = true, Name = Path.GetFileName(path) };
+        ParseEmbeddedLnks(buf, file);
+        return file.Entries;
+    }
+
+    // .customDestinations-ms is not OLE storage: a small header followed by raw
+    // .lnk blobs, each starting with the 8-byte LNK signature
+    // 4C 00 00 00 01 14 02 00. Slice each blob to the next signature (or EOF)
+    // and parse it like a storage stream.
+    private static readonly byte[] LnkSig = new byte[] { 0x4C, 0x00, 0x00, 0x00, 0x01, 0x14, 0x02, 0x00 };
+
+    private static void ParseEmbeddedLnks(byte[] buf, DestinationFile file)
+    {
+        if (buf == null || buf.Length < LnkSig.Length + 0x50)
+            return;
+        var shellType = Type.GetTypeFromProgID("WScript.Shell");
+        if (shellType == null)
+            return;
+        object shell = null;
+        try { shell = Activator.CreateInstance(shellType); }
+        catch { return; }
+        int entries = 0;
+        for (int i = 0; i + LnkSig.Length <= buf.Length && entries < MaxEntriesPerFile; i++)
+        {
+            if (!MatchAt(buf, i))
+                continue;
+            int end = buf.Length;
+            for (int j = i + LnkSig.Length; j + LnkSig.Length <= buf.Length; j++)
+            {
+                if (MatchAt(buf, j))
+                {
+                    end = j;
+                    break;
+                }
+            }
+            byte[] blob = new byte[end - i];
+            Buffer.BlockCopy(buf, i, blob, 0, blob.Length);
+            string target, args, desc, icon;
+            if (ParseLnk(shellType, shell, blob, out target, out args, out desc, out icon))
+            {
+                file.Entries.Add(new DestinationEntry
+                {
+                    Target = target,
+                    Arguments = args,
+                    Description = desc,
+                    IconLocation = icon
+                });
+                entries++;
+            }
+            i = end - 1;
+        }
+    }
+
+    private static bool MatchAt(byte[] buf, int i)
+    {
+        for (int k = 0; k < LnkSig.Length; k++)
+            if (buf[i + k] != LnkSig[k])
+                return false;
+        return true;
+    }
+
+    private static bool ParseLnk(Type shellType, object shell, byte[] buf,
+        out string target, out string args, out string desc, out string icon)
+    {
+        target = args = desc = icon = "";
         var tmp = Path.Combine(Path.GetTempPath(), "jdjl_" + Guid.NewGuid().ToString("N") + ".lnk");
         try
         {
@@ -463,6 +682,7 @@ public static class WindowsDestinations
             target = st.InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null) as string ?? "";
             args = st.InvokeMember("Arguments", BindingFlags.GetProperty, null, sc, null) as string ?? "";
             desc = st.InvokeMember("Description", BindingFlags.GetProperty, null, sc, null) as string ?? "";
+            icon = st.InvokeMember("IconLocation", BindingFlags.GetProperty, null, sc, null) as string ?? "";
             return true;
         }
         catch
@@ -475,7 +695,7 @@ public static class WindowsDestinations
         }
     }
 
-    private static string ExtractUrl(string args)
+    internal static string ExtractUrl(string args)
     {
         var m = Regex.Match(args ?? "", @"https?://[^\s""]+", RegexOptions.IgnoreCase);
         return m.Success ? m.Value.TrimEnd('"', ',', '.') : null;

@@ -12,16 +12,14 @@ public static class JumpListRefresh
         JumpSource source = JumpLists.SourceOf(dockName);
         if (source == JumpSource.None)
         {
-            // Generic apps: try Windows destinations by exe name. Additive merge
-            // only — empty harvest keeps persisted pins/recents.
+            // Generic apps: try Windows destinations (AppID first, content
+            // match fallback). Additive merge only — empty harvest keeps
+            // persisted pins/recents.
             List<JumpItem> generic = null;
-            try { generic = WindowsJumpList.CollectFor(dockName); }
+            try { generic = CollectWindows(cfg, dockName); }
             catch { generic = null; }
             if (generic != null && generic.Count > 0)
-            {
-                store.MergeRecent(dockName, generic);
-                store.TrimRecent(dockName, 40);
-            }
+                store.ReplaceRecents(dockName, generic);
             return;
         }
 
@@ -48,7 +46,7 @@ public static class JumpListRefresh
         try
         {
             if (source == JumpSource.WindowsDest)
-                recents = WindowsJumpList.CollectFor(dockName);
+                recents = CollectWindows(cfg, dockName);
             else
                 recents = AppRecents.CollectFor(dockName);
         }
@@ -61,10 +59,8 @@ public static class JumpListRefresh
 
         if (source == JumpSource.WindowsDest)
         {
-            // Additive: empty Windows harvest must not wipe Cursor (etc.).
-            if (recents.Count > 0)
-                store.MergeRecent(dockName, recents);
-            store.TrimRecent(dockName, 40);
+            // Mirror Windows: replace recents with the harvest (empty no-ops).
+            store.ReplaceRecents(dockName, recents);
         }
         else
         {
@@ -77,5 +73,24 @@ public static class JumpListRefresh
             try { JumpProviderRegistry.SyncHubPins(store, cfg); }
             catch { }
         }
+    }
+
+    /// <summary>Collect Windows-destination items for a tile, using its dock
+    /// shortcut for AppID resolution when available.</summary>
+    private static List<JumpItem> CollectWindows(DockConfig cfg, string dockName)
+    {
+        DockItem item = null;
+        if (cfg != null && cfg.items != null)
+        {
+            foreach (var it in cfg.items)
+            {
+                if (it != null && string.Equals(it.name, dockName, StringComparison.OrdinalIgnoreCase))
+                {
+                    item = it;
+                    break;
+                }
+            }
+        }
+        return item != null ? WindowsJumpList.CollectFor(item) : WindowsJumpList.CollectFor(dockName);
     }
 }

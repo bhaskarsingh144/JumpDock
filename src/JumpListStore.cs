@@ -9,6 +9,7 @@ public class JumpItem
     public string kind { get; set; }
     public string title { get; set; }
     public string target { get; set; }
+    public string args { get; set; }
     public string lastUsed { get; set; }
 }
 
@@ -27,10 +28,13 @@ public class JumpList
 public class JumpFile
 {
     public Dictionary<string, JumpList> lists { get; set; }
+    /// <summary>Per-app pin targets last written to the Windows custom jump list.</summary>
+    public Dictionary<string, List<string>> synced { get; set; }
 
     public JumpFile()
     {
         lists = new Dictionary<string, JumpList>();
+        synced = new Dictionary<string, List<string>>();
     }
 }
 
@@ -217,6 +221,31 @@ public sealed class JumpListStore
             Save();
     }
 
+    /// <summary>Pin targets last pushed to the app's Windows custom jump list.</summary>
+    public IList<string> SyncedTargets(string name)
+    {
+        if (string.IsNullOrEmpty(name) || _file == null || _file.synced == null)
+            return new List<string>();
+        List<string> list;
+        if (!_file.synced.TryGetValue(name, out list) || list == null)
+            return new List<string>();
+        return list;
+    }
+
+    /// <summary>Record which pin targets were written to Windows for this app.</summary>
+    public void SetSyncedTargets(string name, IList<string> targets)
+    {
+        if (string.IsNullOrEmpty(name))
+            return;
+        if (_file.synced == null)
+            _file.synced = new Dictionary<string, List<string>>();
+        if (targets == null || targets.Count == 0)
+            _file.synced.Remove(name);
+        else
+            _file.synced[name] = new List<string>(targets);
+        Save();
+    }
+
     public void ClearRecent(string name)
     {
         var list = For(name);
@@ -319,6 +348,7 @@ public sealed class JumpListStore
             kind = src.kind,
             title = src.title,
             target = src.target,
+            args = src.args,
             lastUsed = src.lastUsed
         };
     }
