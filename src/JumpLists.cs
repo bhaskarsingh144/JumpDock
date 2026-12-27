@@ -40,6 +40,8 @@ public static class JumpLists
         new Entry("Termius", JumpSource.AppHistory),
         // Windows destinations only (no AppRecents collector)
         new Entry("Cursor", JumpSource.WindowsDest),
+        new Entry("Edge", JumpSource.WindowsDest),
+        new Entry("Firefox", JumpSource.WindowsDest),
         new Entry("PotPlayer", JumpSource.WindowsDest),
         new Entry("VLC", JumpSource.WindowsDest)
     };
@@ -89,9 +91,14 @@ public static class JumpLists
         return s == JumpSource.AppHistory || s == JumpSource.WindowsDest;
     }
 
+    /// <summary>
+    /// True when the jump menu should offer Refresh. Every Windows app can have
+    /// Automatic Destinations, so any named tile is refreshable; the harvest
+    /// itself is additive and never wipes stored pins/recents.
+    /// </summary>
     public static bool CanRefresh(string name)
     {
-        return Supports(name);
+        return !string.IsNullOrEmpty(name);
     }
 
     /// <summary>Short UI label for jump capability (More apps / catalog picker).</summary>

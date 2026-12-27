@@ -29,6 +29,8 @@ public class DockConfig
     public bool setupComplete { get; set; }
     public List<DockItem> items { get; set; }
     public List<HubPin> hubPins { get; set; }
+    /// <summary>Custom apps removed from the dock, retained so they can be added again.</summary>
+    public List<DockItem> libraryItems { get; set; }
 }
 
 public class HubPin

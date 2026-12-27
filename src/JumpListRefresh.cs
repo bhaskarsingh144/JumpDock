@@ -12,7 +12,16 @@ public static class JumpListRefresh
         JumpSource source = JumpLists.SourceOf(dockName);
         if (source == JumpSource.None)
         {
-            // Keep persisted pins/recents. Never ClearRecent on Refresh.
+            // Generic apps: try Windows destinations by exe name. Additive merge
+            // only — empty harvest keeps persisted pins/recents.
+            List<JumpItem> generic = null;
+            try { generic = WindowsJumpList.CollectFor(dockName); }
+            catch { generic = null; }
+            if (generic != null && generic.Count > 0)
+            {
+                store.MergeRecent(dockName, generic);
+                store.TrimRecent(dockName, 40);
+            }
             return;
         }
 

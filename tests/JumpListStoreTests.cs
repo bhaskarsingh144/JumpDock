@@ -79,7 +79,7 @@ internal static class JumpListStoreTests
             Expect(true, JumpLists.Supports("vs code"), "Supports case-insensitive");
             Expect(true, JumpLists.Supports("Cursor"), "Cursor WindowsDest is supported for Refresh");
             Expect(JumpSource.WindowsDest, JumpLists.SourceOf("Cursor"), "Cursor source WindowsDest");
-            Expect(false, JumpLists.Supports("Edge"), "Edge has no jump collector");
+            Expect(true, JumpLists.Supports("Edge"), "Edge WindowsDest is supported for Refresh");
             Expect(false, JumpLists.Supports(""), "empty name unsupported");
         }
         finally
