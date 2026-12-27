@@ -72,6 +72,7 @@ $refreshSrc = @(
     (Join-Path $srcDir "JumpListStore.cs"),
     (Join-Path $srcDir "JumpPaths.cs"),
     (Join-Path $srcDir "WindowsJumpList.cs"),
+    (Join-Path $srcDir "WindowsDestinations.cs"),
     (Join-Path $srcDir "AppRecents.cs"),
     (Join-Path $srcDir "ChromeAppUrl.cs"),
     (Join-Path $srcDir "ChromeHistory.cs"),

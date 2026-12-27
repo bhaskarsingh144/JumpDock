@@ -103,6 +103,7 @@ public class DockForm : Form
     private bool _topEdge;
     private bool _firstRunPending;
     private bool _syncing;
+    private int _lastIconPx = -1;
 
     public DockForm()
     {
@@ -134,6 +135,9 @@ public class DockForm : Form
 
         AllowDrop = true;
         _jumps = new JumpListStore();
+        // Warm the catalog scan and Windows destination parse off the UI thread
+        // so the first Settings open / jump menu is fast.
+        try { AppCatalog.WarmupScan(); WindowsDestinations.Warmup(); } catch { }
         LoadConfig();
         BuildUi();
         PlaceBar(false, false);
@@ -249,7 +253,13 @@ public class DockForm : Form
         if (dpi < 96f) dpi = 96f;
         DisplayProfile profile = DisplayScale.Measure(dpi);
         _layout = DockLayout.For(desired, _cfg.peek, barCount, b.Width, b.Height, profile);
-        IconCache.Clear();
+        // Icons are cached by pixel size — only wipe when the size actually
+        // changes, otherwise every Rebuild would reload every icon via shell.
+        if (_lastIconPx != _layout.Icon)
+        {
+            _lastIconPx = _layout.Icon;
+            IconCache.Clear();
+        }
         ShellChrome.SetDipScale(profile.Dpi, profile.Fit);
         int shrunkMark = DisplayScale.Px(56, profile.Dpi, profile.Fit);
         if (_layout.Shrunk && _layout.Icon < shrunkMark)
@@ -326,8 +336,8 @@ public class DockForm : Form
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK)
                 {
-                    // Live pin edits may have saved already — reload bar.
-                    ReloadFromDisk();
+                    // Pin edits are staged until Done; preferences save live via
+                    // SaveNow → RefreshPins, so disk and bar are already in sync.
                     return;
                 }
                 _cfg = dlg.Result;

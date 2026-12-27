@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using Microsoft.Win32;
 
 public sealed class CatalogApp
 {
@@ -21,6 +22,8 @@ public sealed class CatalogApp
     public string Aumid;
     public string TitleMatch;
     public bool Installed;
+    /// <summary>Best-known install date (UTC); MinValue when unknown.</summary>
+    public DateTime InstalledUtc;
 }
 
 public static class AppCatalog
@@ -44,9 +47,20 @@ public static class AppCatalog
                 Resolve(list[i]);
             DiscoverOthers(list);
             SortByCategory(list);
+            AnnotateInstallDates(list);
         }
         catch { }
         return list;
+    }
+
+    /// <summary>Warm the scan cache on a background thread so Settings opens fast.</summary>
+    public static void WarmupScan()
+    {
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try { ScanCached(); }
+            catch { }
+        });
     }
 
     /// <summary>Reuse last Scan for a short window; invalidate after pin/Settings/Reload.</summary>
@@ -601,6 +615,164 @@ public static class AppCatalog
                 return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Fill InstalledUtc from Uninstall registry entries (matched on display
+    /// name / title aliases), falling back to the shortcut/exe creation time.
+    /// Powers the "Recently installed" section in Settings.
+    /// </summary>
+    private static void AnnotateInstallDates(List<CatalogApp> list)
+    {
+        if (list == null || list.Count == 0)
+            return;
+        Dictionary<string, DateTime> regDates = null;
+        try { regDates = ReadUninstallDates(); }
+        catch { regDates = null; }
+        DateTime now = DateTime.UtcNow;
+        for (int i = 0; i < list.Count; i++)
+        {
+            CatalogApp app = list[i];
+            if (app == null || !app.Installed || IsExternal(app))
+                continue;
+            if (string.Equals(app.Kind, "chromeApp", StringComparison.OrdinalIgnoreCase))
+                continue;
+            DateTime d = DateTime.MinValue;
+            if (regDates != null)
+            {
+                DateTime hit;
+                if (TryDateFor(regDates, app.DisplayName, out hit))
+                    d = hit;
+                else if (!string.IsNullOrEmpty(app.TitleMatch) &&
+                         TryDateForNames(regDates, app.TitleMatch, out hit))
+                    d = hit;
+            }
+            if (d == DateTime.MinValue)
+                d = FileDateFor(app.LnkOrExe);
+            if (d > new DateTime(2000, 1, 1) && d <= now.AddDays(2))
+                app.InstalledUtc = d;
+        }
+    }
+
+    private static bool TryDateFor(Dictionary<string, DateTime> dates, string name, out DateTime d)
+    {
+        d = DateTime.MinValue;
+        if (string.IsNullOrEmpty(name))
+            return false;
+        return dates.TryGetValue(name.Trim().ToLowerInvariant(), out d);
+    }
+
+    private static bool TryDateForNames(Dictionary<string, DateTime> dates, string names, out DateTime d)
+    {
+        d = DateTime.MinValue;
+        if (string.IsNullOrEmpty(names))
+            return false;
+        string[] parts = names.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        DateTime best = DateTime.MinValue;
+        bool found = false;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            DateTime hit;
+            if (TryDateFor(dates, parts[i], out hit) && hit > best)
+            {
+                best = hit;
+                found = true;
+            }
+        }
+        if (found)
+            d = best;
+        return found;
+    }
+
+    private static DateTime FileDateFor(string lnkOrExe)
+    {
+        if (string.IsNullOrEmpty(lnkOrExe))
+            return DateTime.MinValue;
+        string[] parts = lnkOrExe.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i].Trim();
+            try
+            {
+                if (File.Exists(p))
+                    return File.GetCreationTimeUtc(p);
+            }
+            catch { }
+        }
+        return DateTime.MinValue;
+    }
+
+    /// <summary>DisplayName(lower) → newest InstallDate across Uninstall hives.</summary>
+    private static Dictionary<string, DateTime> ReadUninstallDates()
+    {
+        var dates = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        string sub = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+        ReadUninstallHive(RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)
+            .OpenSubKey(sub), dates);
+        ReadUninstallHive(RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32)
+            .OpenSubKey(sub), dates);
+        ReadUninstallHive(Registry.CurrentUser.OpenSubKey(sub), dates);
+        return dates;
+    }
+
+    private static void ReadUninstallHive(RegistryKey hive, Dictionary<string, DateTime> dates)
+    {
+        if (hive == null)
+            return;
+        try
+        {
+            foreach (string keyName in hive.GetSubKeyNames())
+            {
+                try
+                {
+                    using (RegistryKey k = hive.OpenSubKey(keyName))
+                    {
+                        if (k == null)
+                            continue;
+                        object dn = k.GetValue("DisplayName");
+                        if (dn == null)
+                            continue;
+                        DateTime d = ParseInstallDate(k.GetValue("InstallDate"));
+                        if (d == DateTime.MinValue)
+                            d = ParseInstallDate(k.GetValue("InstallDateTime"));
+                        if (d == DateTime.MinValue)
+                            continue;
+                        string name = dn.ToString();
+                        DateTime existing;
+                        if (!dates.TryGetValue(name.ToLowerInvariant(), out existing) || d > existing)
+                            dates[name.ToLowerInvariant()] = d;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        finally
+        {
+            try { hive.Close(); } catch { }
+        }
+    }
+
+    private static DateTime ParseInstallDate(object value)
+    {
+        string s = value == null ? null : value.ToString();
+        if (string.IsNullOrEmpty(s))
+            return DateTime.MinValue;
+        s = s.Trim();
+        // Common formats: yyyyMMdd, yyyy-MM-dd, yyyy/MM/dd, or a full date string.
+        string[] formats = new string[] { "yyyyMMdd", "yyyy-MM-dd", "yyyy/MM/dd", "MM/dd/yyyy" };
+        DateTime d;
+        for (int i = 0; i < formats.Length; i++)
+        {
+            if (DateTime.TryParseExact(s, formats[i], System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out d))
+                return DateTime.SpecifyKind(d, DateTimeKind.Utc);
+        }
+        if (DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+            out d))
+            return d;
+        return DateTime.MinValue;
     }
 
     private static void SortByCategory(List<CatalogApp> list)

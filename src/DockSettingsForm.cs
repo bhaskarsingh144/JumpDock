@@ -53,7 +53,7 @@ public sealed class DockSettingsForm : Form
     private bool _layoutBusy;
     private bool _changed;
     private int _page;
-    private string _status = "Changes are saved automatically";
+    private string _status = "Ready";
     private bool _statusError;
 
     public DockConfig Result { get; private set; }
@@ -128,7 +128,7 @@ public sealed class DockSettingsForm : Form
 
         int moreIcon = _working.moreIconSize > 0 ? _working.moreIconSize : DockDefaults.DefaultMoreIconSize;
         _appsBrowse = new AppsBrowsePanel(_host, _working, _configPath, moreIcon);
-        _appsBrowse.SaveChanges = SaveNow;
+        _appsBrowse.SaveChanges = StageChanges;
         _appsBrowse.StateChanged += delegate { UpdateFooter(); };
         _pages[0].Controls.Add(_appsBrowse);
 
@@ -335,6 +335,18 @@ public sealed class DockSettingsForm : Form
             SetStatus("Could not save changes: " + ex.Message, true);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Pin/library edits mutate _working only; they are written once when the
+    /// form closes (Finish → DialogResult.OK). Avoids a config save + full
+    /// dock rebuild on every drag, drop, or remove click.
+    /// </summary>
+    private bool StageChanges()
+    {
+        _changed = true;
+        SetStatus("Unsaved dock changes — Done applies them", false);
+        return true;
     }
 
     private void SavePreference()

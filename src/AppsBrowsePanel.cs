@@ -228,7 +228,15 @@ public sealed class AppsBrowsePanel : Panel
     private void ReloadGrid(bool preserve)
     {
         if (_cfg == null) return;
-        List<CatalogApp> scan = AppCatalog.ScanCached();
+        // Never block the UI on a cold catalog scan — show what we have and let
+        // the background scan repopulate via FinishScan → ReloadGrid.
+        List<CatalogApp> scan = AppCatalog.PeekScanCache();
+        if (scan == null)
+        {
+            scan = new List<CatalogApp>();
+            if (IsHandleCreated) RefreshCatalog();
+            else AppCatalog.WarmupScan();
+        }
         BuildItems(scan);
         _dock.Bind(_cfg);
         _grid.AccentColor = SettingsUi.Accent;
@@ -286,7 +294,7 @@ public sealed class AppsBrowsePanel : Panel
             if (onDock.Contains(cat.DisplayName) || !seen.Add(cat.DisplayName)) continue;
             string group = string.IsNullOrEmpty(cat.Group) ? AppCategories.Other : cat.Group;
             group = wantExternal ? "Web apps" : AppCategories.Resolve(cat.DisplayName, cat.LnkOrExe, group);
-            if (_newApps.Contains(cat.DisplayName)) group = "New";
+            if (!wantExternal && IsRecentInstall(cat)) group = RecentGroup;
             List<AppGridItem> bucket;
             if (!byGroup.TryGetValue(group, out bucket))
             {
@@ -300,8 +308,8 @@ public sealed class AppsBrowsePanel : Panel
         groupOrder.Sort(delegate(string a, string b)
         {
             if (a == b) return 0;
-            if (a == "New") return -1;
-            if (b == "New") return 1;
+            if (a == RecentGroup) return -1;
+            if (b == RecentGroup) return 1;
             int c = AppCategories.Rank(a).CompareTo(AppCategories.Rank(b));
             if (c != 0) return c;
             return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
@@ -311,8 +319,11 @@ public sealed class AppsBrowsePanel : Panel
         foreach (string group in groupOrder)
         {
             List<AppGridItem> bucket = byGroup[group];
-            bucket.Sort(CompareJumpThenName);
-            _allItems.Add(new AppGridItem { IsSection = true, Caption = group == "New" ? "Newly installed" : group });
+            if (group == RecentGroup)
+                bucket.Sort(CompareRecentThenName);
+            else
+                bucket.Sort(CompareJumpThenName);
+            _allItems.Add(new AppGridItem { IsSection = true, Caption = group });
             _allItems.AddRange(bucket);
             available += bucket.Count;
         }
@@ -324,6 +335,30 @@ public sealed class AppsBrowsePanel : Panel
                 Caption = wantExternal ? "No web apps available" : "No other installed apps found"
             });
         }
+    }
+
+    private const string RecentGroup = "Recently installed";
+    private const int RecentDays = 60;
+
+    private bool IsRecentInstall(CatalogApp cat)
+    {
+        if (cat == null)
+            return false;
+        if (_newApps.Contains(cat.DisplayName))
+            return true;
+        if (cat.InstalledUtc == DateTime.MinValue)
+            return false;
+        double days = (DateTime.UtcNow - cat.InstalledUtc).TotalDays;
+        return days >= -1 && days <= RecentDays;
+    }
+
+    private static int CompareRecentThenName(AppGridItem a, AppGridItem b)
+    {
+        DateTime da = a.App == null ? DateTime.MinValue : a.App.InstalledUtc;
+        DateTime db = b.App == null ? DateTime.MinValue : b.App.InstalledUtc;
+        int c = db.CompareTo(da);
+        if (c != 0) return c;
+        return string.Compare(a.Caption, b.Caption, StringComparison.OrdinalIgnoreCase);
     }
 
     private static CatalogApp FromDockItem(DockItem di)

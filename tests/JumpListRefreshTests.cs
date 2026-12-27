@@ -49,7 +49,7 @@ internal static class JumpListRefreshTests
 
             // Registry contract used by Refresh
             Expect(JumpSource.WindowsDest, JumpLists.SourceOf("Cursor"), "Cursor source for Refresh");
-            Expect(false, JumpLists.CanRefresh("Edge"), "Edge cannot Refresh");
+            Expect(true, JumpLists.CanRefresh("Edge"), "Edge can Refresh");
 
             Expect("VLC", WindowsJumpList.DockNameForExe("vlc.exe"), "map vlc.exe");
             Expect("PotPlayer", WindowsJumpList.DockNameForExe("PotPlayerMini64.exe"), "map PotPlayerMini64");
