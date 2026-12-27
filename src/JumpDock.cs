@@ -128,6 +128,7 @@ public class DockForm : Form
         _tip.UseFading = false;
 
         _menu = SettingsUi.Menu();
+        SettingsUi.MenuItem(_menu, "All apps…", delegate { OpenSettings(true); });
         SettingsUi.MenuItem(_menu, "Settings", delegate { OpenSettings(); });
         SettingsUi.MenuItem(_menu, "Reload", delegate { AppCatalog.InvalidateScan(); Rebuild(); });
         SettingsUi.MenuItem(_menu, "Relaunch", delegate { Relaunch(); });
@@ -313,12 +314,6 @@ public class DockForm : Form
         overflow.Location = new Point(x, y);
         Controls.Add(overflow);
         x += tile + gap;
-        // App-level menu tile — tiles cover the whole bar, so the form's
-        // right-click menu needs a reachable anchor.
-        var appMenu = new IconTile("App menu", null, null, null, tile, _layout.Icon, _layout.TileRadius, _tip, this, -1, false, true);
-        appMenu.Location = new Point(x, y);
-        Controls.Add(appMenu);
-        x += tile + gap;
         Width = Math.Max(80, x + pad - gap);
         Height = _layout.BarH;
     }
@@ -438,18 +433,6 @@ public class DockForm : Form
         ShowMoreApps(tile);
     }
 
-    internal void ShowAppMenu(Control anchor)
-    {
-        if (_jump != null && !_jump.IsDisposed)
-        {
-            _jump.Close();
-            _jump = null;
-        }
-        PlaceBar(true, true);
-        if (_menu != null)
-            _menu.Show(anchor, new Point(0, anchor.Height));
-    }
-
     internal void ShowMoreApps(Control tile)
     {
         if (_jump != null && !_jump.IsDisposed)
@@ -457,8 +440,12 @@ public class DockForm : Form
             _jump.Close();
             _jump = null;
         }
-        // Unified hub: More tile opens Settings → Apps (no separate popup).
-        OpenSettings(true, false);
+        // The More (...) tile is the app-menu anchor: it opens the dock menu
+        // (All apps / Settings / Reload / Relaunch / Exit) instead of jumping
+        // straight into Settings.
+        PlaceBar(true, true);
+        if (_menu != null)
+            _menu.Show(tile, new Point(0, tile.Height));
     }
 
     internal double MenuScale
@@ -1032,7 +1019,6 @@ public class IconTile : Panel
     private readonly DockForm _host;
     private readonly int _itemIndex;
     private readonly bool _overflow;
-    private readonly bool _appMenu;
     private bool _hot;
     private bool _press;
     private Point _pressPt;
@@ -1045,7 +1031,7 @@ public class IconTile : Panel
     public string AppLnk { get { return _lnk; } }
     public string AppIcon { get { return _iconPath; } }
 
-    public IconTile(string name, string lnk, string iconPath, Bitmap img, int tile, int icon, int tileRadius, ToolTip tip, DockForm host, int itemIndex, bool overflow, bool appMenu = false)
+    public IconTile(string name, string lnk, string iconPath, Bitmap img, int tile, int icon, int tileRadius, ToolTip tip, DockForm host, int itemIndex, bool overflow)
     {
         _name = name ?? "";
         _lnk = lnk;
@@ -1057,7 +1043,6 @@ public class IconTile : Panel
         _host = host;
         _itemIndex = itemIndex;
         _overflow = overflow;
-        _appMenu = appMenu;
         Size = new Size(tile, tile);
         Cursor = Cursors.Hand;
         BackColor = Color.Transparent;
@@ -1065,9 +1050,7 @@ public class IconTile : Panel
         AccessibleName = _name;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
         string label;
-        if (_appMenu)
-            label = "App menu";
-        else if (_overflow)
+        if (_overflow)
             label = "More apps (overflow)";
         else if (!string.IsNullOrEmpty(_lnk) && File.Exists(_lnk))
             label = _name;
@@ -1101,7 +1084,7 @@ public class IconTile : Panel
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button == MouseButtons.Left && !_overflow && !_appMenu)
+        if (e.Button == MouseButtons.Left && !_overflow)
         {
             _press = true;
             _pressPt = e.Location;
@@ -1112,7 +1095,7 @@ public class IconTile : Panel
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        if (_press && !_overflow && !_appMenu && e.Button == MouseButtons.Left && _itemIndex >= 0)
+        if (_press && !_overflow && e.Button == MouseButtons.Left && _itemIndex >= 0)
         {
             int dx = e.X - _pressPt.X;
             int dy = e.Y - _pressPt.Y;
@@ -1130,11 +1113,6 @@ public class IconTile : Panel
     {
         if (e.Button == MouseButtons.Right && _host != null)
         {
-            if (_appMenu)
-            {
-                _host.ShowAppMenu(this);
-                return;
-            }
             if (_overflow)
             {
                 _host.ShowOverflowMenu(this);
@@ -1156,12 +1134,6 @@ public class IconTile : Panel
         base.OnMouseClick(e);
         if (e.Button != MouseButtons.Left || _dragged)
             return;
-        if (_appMenu)
-        {
-            if (_host != null)
-                _host.ShowAppMenu(this);
-            return;
-        }
         if (_overflow)
         {
             if (_host != null)
@@ -1228,7 +1200,7 @@ public class IconTile : Panel
     {
         _dropHot = false;
         Invalidate();
-        if (_host == null || _appMenu)
+        if (_host == null)
             return;
         SettingsDrag settingsDrag = SettingsDrag.Get(drgevent);
         if (settingsDrag != null)
@@ -1260,9 +1232,9 @@ public class IconTile : Panel
     {
         if (e == null || e.Data == null)
             return false;
-        if (HasDockIndex(e) && !_overflow && !_appMenu && _itemIndex >= 0)
+        if (HasDockIndex(e) && !_overflow && _itemIndex >= 0)
             return true;
-        if (_overflow || _appMenu)
+        if (_overflow)
             return false;
         var kind = JumpLaunch.InferKind(_name, _lnk);
         if (e.Data.GetDataPresent(DataFormats.FileDrop))
@@ -1361,16 +1333,7 @@ public class IconTile : Panel
                 using (var pen = new Pen(HoverLine, 1f))
                     e.Graphics.DrawPath(pen, path);
             }
-            if (_appMenu)
-            {
-                using (var font = new Font("Segoe UI", Math.Max(10f, _icon / 4f), FontStyle.Bold))
-                using (var brush = new SolidBrush(Color.FromArgb(255, 220, 224, 230)))
-                {
-                    var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                    e.Graphics.DrawString("≡", font, brush, r, sf);
-                }
-            }
-            else if (_overflow)
+            if (_overflow)
             {
                 using (var font = new Font("Segoe UI", Math.Max(10f, _icon / 4f), FontStyle.Bold))
                 using (var brush = new SolidBrush(Color.FromArgb(255, 220, 224, 230)))
