@@ -130,6 +130,7 @@ public class DockForm : Form
         _menu = SettingsUi.Menu();
         SettingsUi.MenuItem(_menu, "Settings", delegate { OpenSettings(); });
         SettingsUi.MenuItem(_menu, "Reload", delegate { AppCatalog.InvalidateScan(); Rebuild(); });
+        SettingsUi.MenuItem(_menu, "Relaunch", delegate { Relaunch(); });
         SettingsUi.MenuItem(_menu, "Exit", delegate { Close(); });
         // Do not set Form.ContextMenuStrip — it steals right-click from every tile.
 
@@ -577,6 +578,35 @@ public class DockForm : Form
         jump.Show();
         if (jump.IsHandleCreated)
             ShellChrome.ZOrder(jump.Handle, true);
+    }
+
+    /// <summary>
+    /// Restart this exe after a short delay so the single-instance mutex can
+    /// release — same pattern QuickView uses for its Relaunch action.
+    /// </summary>
+    private void Relaunch()
+    {
+        try
+        {
+            string exe = Application.ExecutablePath;
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+                return;
+            string dir = Path.GetDirectoryName(exe) ?? "";
+            string comspec = Environment.GetEnvironmentVariable("ComSpec");
+            if (string.IsNullOrEmpty(comspec))
+                comspec = "cmd.exe";
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = comspec,
+                Arguments = "/c timeout /t 1 /nobreak >nul & start \"\" \"" + exe + "\"",
+                WorkingDirectory = dir,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                UseShellExecute = false
+            });
+            Application.Exit();
+        }
+        catch { }
     }
 
     internal static GraphicsPath RoundPath(Rectangle r, int rad)
