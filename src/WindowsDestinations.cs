@@ -332,9 +332,11 @@ public static class WindowsDestinations
             return;
         }
         string pathArg = ExtractPathArg(args);
-        if (!string.IsNullOrEmpty(pathArg) && (Directory.Exists(pathArg) || File.Exists(pathArg)))
+        if (!string.IsNullOrEmpty(pathArg))
         {
-            bool dir = Directory.Exists(pathArg);
+            // Keep dead paths too — the taskbar still lists them.
+            bool dir = Directory.Exists(pathArg) ||
+                (!File.Exists(pathArg) && pathArg.EndsWith("\\", StringComparison.Ordinal));
             AddOwned(list, seen, dir ? "folder" : "file",
                 TitleFor(desc, dir ? "folder" : "file", pathArg), pathArg, null);
             return;
@@ -344,17 +346,13 @@ public static class WindowsDestinations
         string ext = Path.GetExtension(target) ?? "";
         if (!ext.Equals(".exe", StringComparison.OrdinalIgnoreCase))
         {
-            if (Directory.Exists(target) || File.Exists(target))
-            {
-                bool dir = Directory.Exists(target);
-                AddOwned(list, seen, dir ? "folder" : "file",
-                    TitleFor(desc, dir ? "folder" : "file", target), target, null);
-            }
+            bool dir = Directory.Exists(target);
+            AddOwned(list, seen, dir ? "folder" : "file",
+                TitleFor(desc, dir ? "folder" : "file", target), target, null);
             return;
         }
         // exe target: a launchable task — keep args so it opens faithfully.
-        if (!File.Exists(target))
-            return;
+        // Dead exe paths stay too: the taskbar still lists them.
         if (args.Length == 0 && desc.Length == 0)
             return; // the app itself, not a jump item
         string title = desc.Length > 0 ? desc : (Path.GetFileNameWithoutExtension(target) ?? target);
