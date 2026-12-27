@@ -93,6 +93,7 @@ public sealed class DockSettingsForm : Form
         Font = new Font("Segoe UI", 10f);
         KeyPreview = true;
         DoubleBuffered = true;
+        Opacity = 0.0;
 
         _header = new SettingsPanel { BackColor = SettingsUi.Bg };
         _nav = new SettingsPanel { BackColor = SettingsUi.Surface };
@@ -275,6 +276,7 @@ public sealed class DockSettingsForm : Form
             PlaceUnderDock();
             if (_openApps) _appsBrowse.FocusSearch();
             _appsBrowse.RefreshCatalog();
+            StartOpenAnimation();
         };
         Resize += delegate { Relayout(); };
         Activated += delegate
@@ -286,6 +288,13 @@ public sealed class DockSettingsForm : Form
 
     private bool _shownOnce;
     private bool _syncStartup;
+
+    // Open animation: fade + short slide out from the dock edge.
+    private System.Windows.Forms.Timer _openAnim;
+    private int _animStart;
+    private Point _animFinal;
+    private int _animDip;
+    private bool _animUserMoved;
 
     private int P(int v) { return SettingsUi.Px(this, v); }
 
@@ -315,8 +324,65 @@ public sealed class DockSettingsForm : Form
     private void DragWindow(object sender, MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
+        _animUserMoved = true;
         ReleaseCapture();
         SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
+    }
+
+    /// <summary>Quick fade + slide away from the dock edge so opening feels snappy.</summary>
+    private void StartOpenAnimation()
+    {
+        if (!IsHandleCreated || IsDisposed)
+            return;
+        _animFinal = Location;
+        // Slide out from whichever edge the dock sits on.
+        bool bottomDock = string.Equals(_working.edge, "bottom", StringComparison.OrdinalIgnoreCase);
+        _animDip = P(MoreAppsTheme.OpenSlideDip);
+        if (!bottomDock)
+            _animDip = -_animDip;
+        Location = new Point(_animFinal.X, _animFinal.Y + _animDip);
+        Opacity = 0.0;
+        _animStart = Environment.TickCount;
+        _openAnim = new System.Windows.Forms.Timer { Interval = 10 };
+        _openAnim.Tick += delegate { OpenAnimTick(); };
+        _openAnim.Start();
+    }
+
+    private void OpenAnimTick()
+    {
+        if (_openAnim == null || IsDisposed)
+            return;
+        double t = (Environment.TickCount - _animStart) / (double)MoreAppsTheme.OpenAnimMs;
+        if (t >= 1.0)
+        {
+            StopOpenAnimation();
+            Location = _animFinal;
+            Opacity = 1.0;
+            return;
+        }
+        double e = MoreAppsTheme.Ease(t);
+        Opacity = e;
+        if (!_animUserMoved)
+        {
+            int y = _animFinal.Y + (int)Math.Round(_animDip * (1.0 - e));
+            Location = new Point(_animFinal.X, y);
+        }
+    }
+
+    private void StopOpenAnimation()
+    {
+        if (_openAnim != null)
+        {
+            _openAnim.Stop();
+            _openAnim.Dispose();
+            _openAnim = null;
+        }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        StopOpenAnimation();
+        base.OnFormClosed(e);
     }
 
     private bool SaveNow()
