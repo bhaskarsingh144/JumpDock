@@ -1,4 +1,4 @@
-// JumpDock — icon grid; spacing and chrome aligned with More apps theme.
+// JumpDock — icon grid for the app library.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -24,26 +24,33 @@ public sealed class AppIconGrid : Control
     public event EventHandler<AppGridItem> ItemClick;
     public event EventHandler<AppGridItem> PinClick;
     public event EventHandler<AppGridItem> CheckChanged;
+    internal event Action<AppGridItem, Point> ContextRequested;
+    internal event Action<SettingsDrag> DockItemDropped;
+    internal event Action<string[]> FilesDropped;
 
     private readonly List<AppGridItem> _items = new List<AppGridItem>();
     private readonly List<Rectangle> _cells = new List<Rectangle>();
+    private readonly ToolTip _tip = new ToolTip();
+    private readonly Timer _autoScroll = new Timer { Interval = 60 };
     private int _hot = -1;
     private int _scrollY;
     private int _maxScroll;
     private int _cellW;
     private int _cellH;
     private int _cols = 4;
-    private int _iconSize = 96;
-    private Color _accent = MoreAppsTheme.Accent;
+    private int _iconSize = 64;
+    private Color _accent = SettingsUi.Accent;
+    private AppGridItem _pressed;
+    private Point _pressPt;
+    private bool _dragged;
+    private bool _dropHot;
+    private bool _thumbDrag;
+    private int _thumbOffset;
 
     public Color AccentColor
     {
         get { return _accent; }
-        set
-        {
-            _accent = value.IsEmpty ? MoreAppsTheme.Accent : value;
-            Invalidate();
-        }
+        set { _accent = value.IsEmpty ? SettingsUi.Accent : value; Invalidate(); }
     }
 
     public int IconSize
@@ -51,7 +58,9 @@ public sealed class AppIconGrid : Control
         get { return _iconSize; }
         set
         {
-            _iconSize = value < 32 ? 32 : (value > 128 ? 128 : value);
+            int next = value < 32 ? 32 : (value > 128 ? 128 : value);
+            if (_iconSize == next) return;
+            _iconSize = next;
             LayoutCells();
             Invalidate();
         }
@@ -59,87 +68,110 @@ public sealed class AppIconGrid : Control
 
     public AppIconGrid()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = MoreAppsTheme.Bg;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        BackColor = SettingsUi.Bg;
         DoubleBuffered = true;
+        AllowDrop = true;
+        _tip.InitialDelay = 500;
+        _autoScroll.Tick += delegate
+        {
+            Point p = PointToClient(Cursor.Position);
+            if (!ClientRectangle.Contains(p)) return;
+            int edge = Dip(36);
+            if (p.Y < edge) ScrollTo(_scrollY - Dip(16));
+            else if (p.Y > Height - edge) ScrollTo(_scrollY + Dip(16));
+        };
     }
 
     public void SetItems(IList<AppGridItem> items)
     {
+        SetItems(items, false);
+    }
+
+    public void SetItems(IList<AppGridItem> items, bool preserveScroll)
+    {
         _items.Clear();
         if (items != null)
-        {
-            for (int i = 0; i < items.Count; i++)
-                if (items[i] != null) _items.Add(items[i]);
-        }
-        _scrollY = 0;
+            foreach (AppGridItem item in items)
+                if (item != null) _items.Add(item);
+        if (!preserveScroll) _scrollY = 0;
+        _hot = -1;
+        _tip.SetToolTip(this, "");
         LayoutCells();
         Invalidate();
     }
 
-    public IList<AppGridItem> GetItems()
-    {
-        return _items;
-    }
+    public IList<AppGridItem> GetItems() { return _items; }
 
-    private int Dip(int px)
-    {
-        return DialogUi.Px(this, px);
-    }
+    private int Dip(int px) { return SettingsUi.Px(this, px); }
 
     private void LayoutCells()
     {
         _cells.Clear();
-        int pad = Dip(16);
-        int gap = Dip(14);
-        int icon = _iconSize > 0 ? _iconSize : 96;
-        int labelH = Dip(44);
-        int cellPad = Dip(10);
-        int headerH = Dip(24);
-        _cellW = Math.Max(icon + cellPad * 2 + Dip(28), Dip(136));
-        _cellH = icon + labelH + cellPad * 2 + Dip(6);
-        int inner = Math.Max(1, Width - pad * 2);
-        _cols = Math.Max(1, (inner + gap) / (_cellW + gap));
-        if (_cols > 8) _cols = 8;
+        int pad = Dip(2);
+        int gap = Dip(10);
+        int icon = Dip(_iconSize);
+        int headerH = Dip(28);
+        int desired = Math.Max(icon + Dip(40), Dip(112));
+        int inner = Math.Max(1, Width - pad * 2 - Dip(14));
+        _cols = Math.Max(1, (inner + gap) / (desired + gap));
+        _cellW = Math.Max(1, (inner - gap * (_cols - 1)) / _cols);
+        _cellH = icon + Dip(58);
 
-        int x0 = pad;
-        int y = pad - _scrollY;
+        int y = pad;
         int col = 0;
-        int contentBottom = pad;
-
+        int bottom = pad;
         for (int i = 0; i < _items.Count; i++)
         {
             AppGridItem item = _items[i];
-            if (item != null && item.IsSection)
+            if (item.IsSection)
             {
-                if (col > 0)
-                {
-                    y += _cellH + gap;
-                    col = 0;
-                }
-                Rectangle hdr = new Rectangle(x0, y, inner, headerH);
-                _cells.Add(hdr);
-                y += headerH + gap;
-                contentBottom = y + _scrollY;
+                if (col > 0) { y += _cellH + gap; col = 0; }
+                if (i > 0) y += Dip(8);
+                _cells.Add(new Rectangle(pad, y, inner, headerH));
+                y += headerH + Dip(4);
+                bottom = y;
                 continue;
             }
-
-            int cx = x0 + col * (_cellW + gap);
-            int cy = y;
-            _cells.Add(new Rectangle(cx, cy, _cellW, _cellH));
+            int cx = pad + col * (_cellW + gap);
+            _cells.Add(new Rectangle(cx, y, _cellW, _cellH));
+            bottom = y + _cellH;
             col++;
-            contentBottom = cy + _cellH + _scrollY;
             if (col >= _cols)
             {
                 col = 0;
                 y += _cellH + gap;
             }
         }
-
-        int content = contentBottom + pad;
-        _maxScroll = Math.Max(0, content - Height);
+        _maxScroll = Math.Max(0, bottom + Dip(8) - Height);
         if (_scrollY > _maxScroll) _scrollY = _maxScroll;
         if (_scrollY < 0) _scrollY = 0;
+        for (int i = 0; i < _cells.Count; i++)
+        {
+            Rectangle r = _cells[i];
+            r.Offset(0, -_scrollY);
+            _cells[i] = r;
+        }
+    }
+
+    private void ScrollTo(int value)
+    {
+        value = Math.Max(0, Math.Min(_maxScroll, value));
+        if (value == _scrollY) return;
+        _scrollY = value;
+        _hot = -1;
+        LayoutCells();
+        Invalidate();
+    }
+
+    private Rectangle Thumb()
+    {
+        if (_maxScroll <= 0 || Height <= 0) return Rectangle.Empty;
+        int h = Math.Max(Dip(32), Height * Height / (Height + _maxScroll));
+        h = Math.Min(h, Height);
+        int y = (Height - h) * _scrollY / _maxScroll;
+        return new Rectangle(Width - Dip(8), y, Dip(6), h);
     }
 
     protected override void OnResize(EventArgs e)
@@ -151,28 +183,108 @@ public sealed class AppIconGrid : Control
 
     protected override void OnMouseWheel(MouseEventArgs e)
     {
-        if (_maxScroll > 0)
-        {
-            _scrollY -= Math.Sign(e.Delta) * Math.Max(Dip(40), _cellH / 2);
-            if (_scrollY < 0) _scrollY = 0;
-            if (_scrollY > _maxScroll) _scrollY = _maxScroll;
-            LayoutCells();
-            Invalidate();
-        }
+        ScrollTo(_scrollY - e.Delta * Dip(80) / 120);
+        HandledMouseEventArgs handled = e as HandledMouseEventArgs;
+        if (handled != null) handled.Handled = true;
         base.OnMouseWheel(e);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        _dragged = false;
+        _pressed = null;
+        if (e.Button != MouseButtons.Left) return;
+        Rectangle thumb = Thumb();
+        if (!thumb.IsEmpty && e.X >= Width - Dip(14))
+        {
+            if (e.Y >= thumb.Top && e.Y <= thumb.Bottom)
+            {
+                _thumbDrag = true;
+                _thumbOffset = e.Y - thumb.Top;
+                Capture = true;
+            }
+            else
+                ScrollTo(_scrollY + (e.Y < thumb.Top ? -Height : Height));
+            return;
+        }
+        int idx = Hit(e.Location);
+        if (idx >= 0)
+        {
+            _pressPt = e.Location;
+            if (!PinRect(_cells[idx]).Contains(e.Location))
+                _pressed = _items[idx];
+        }
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (_thumbDrag)
+        {
+            Rectangle t = Thumb();
+            int range = Height - t.Height;
+            if (range > 0)
+                ScrollTo((e.Y - _thumbOffset) * _maxScroll / range);
+            return;
+        }
+        if (_pressed != null && (e.Button & MouseButtons.Left) != 0 && SettingsDrag.Threshold(_pressPt, e.Location))
+        {
+            AppGridItem item = _pressed;
+            _pressed = null;
+            _dragged = true;
+            _tip.Hide(this);
+            if (item.App != null)
+            {
+                SettingsDrag.Start(this, new SettingsDrag
+                {
+                    App = item.App,
+                    Item = new DockItem { name = item.App.DisplayName, lnk = item.App.LnkOrExe, icon = item.App.IconPath },
+                    FromDock = false
+                });
+            }
+            _dropHot = false;
+            _autoScroll.Stop();
+            Invalidate();
+            return;
+        }
         int idx = Hit(e.Location);
         if (idx != _hot)
         {
             _hot = idx;
-            bool hand = idx >= 0 && idx < _items.Count && _items[idx] != null && !_items[idx].IsSection;
-            Cursor = hand ? Cursors.Hand : Cursors.Default;
+            Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+            if (idx >= 0)
+            {
+                AppGridItem item = _items[idx];
+                string action = item.Pinned ? "Drag to Your dock to move it there." : "Drag to Your dock, or click + to add.";
+                _tip.SetToolTip(this, item.Caption + "\nClick to open. " + action);
+            }
+            else
+                _tip.SetToolTip(this, "");
             Invalidate();
         }
         base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        _pressed = null;
+        if (_thumbDrag)
+        {
+            _thumbDrag = false;
+            Capture = false;
+        }
+        if (e.Button == MouseButtons.Right)
+        {
+            int idx = Hit(e.Location);
+            if (idx >= 0 && ContextRequested != null)
+                ContextRequested(_items[idx], e.Location);
+        }
+        base.OnMouseUp(e);
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -185,29 +297,25 @@ public sealed class AppIconGrid : Control
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
+        if (_dragged) { _dragged = false; return; }
         int idx = Hit(e.Location);
-        if (idx < 0 || idx >= _items.Count)
-            return;
+        if (idx < 0 || idx >= _items.Count) return;
         var item = _items[idx];
-        if (item == null || item.IsSection)
-            return;
+        if (item == null || item.IsSection) return;
         var cell = _cells[idx];
         if (e.Button == MouseButtons.Left)
         {
-            if (item.ShowPin || item.SelectMode)
+            if ((item.ShowPin || item.SelectMode) && PinRect(cell).Contains(e.Location))
             {
-                if (PinRect(cell).Contains(e.Location))
+                if (item.SelectMode)
                 {
-                    if (item.SelectMode)
-                    {
-                        item.Checked = !item.Checked;
-                        if (CheckChanged != null) CheckChanged(this, item);
-                    }
-                    else if (PinClick != null)
-                        PinClick(this, item);
-                    Invalidate();
-                    return;
+                    item.Checked = !item.Checked;
+                    if (CheckChanged != null) CheckChanged(this, item);
                 }
+                else if (PinClick != null)
+                    PinClick(this, item);
+                Invalidate();
+                return;
             }
             if (item.SelectMode)
             {
@@ -216,144 +324,165 @@ public sealed class AppIconGrid : Control
                 Invalidate();
                 return;
             }
-            if (ItemClick != null)
-                ItemClick(this, item);
+            if (ItemClick != null) ItemClick(this, item);
         }
         base.OnMouseClick(e);
     }
 
     private int Hit(Point p)
     {
-        for (int i = 0; i < _cells.Count; i++)
-            if (_cells[i].Contains(p))
+        for (int i = 0; i < _cells.Count && i < _items.Count; i++)
+            if (!_items[i].IsSection && _cells[i].Contains(p))
                 return i;
         return -1;
     }
 
     private Rectangle PinRect(Rectangle cell)
     {
-        int s = Dip(20);
-        return new Rectangle(cell.Right - s - Dip(6), cell.Top + Dip(6), s, s);
+        int s = Dip(28);
+        return new Rectangle(cell.Right - s - Dip(5), cell.Top + Dip(5), s, s);
+    }
+
+    protected override void OnDragEnter(DragEventArgs e)
+    {
+        OnDragOver(e);
+        base.OnDragEnter(e);
+    }
+
+    protected override void OnDragOver(DragEventArgs e)
+    {
+        SettingsDrag d = SettingsDrag.Get(e);
+        if (d != null && d.FromDock)
+        {
+            e.Effect = DragDropEffects.Move;
+            _dropHot = true;
+        }
+        else if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effect = DragDropEffects.Copy;
+            _dropHot = true;
+        }
+        else
+        {
+            e.Effect = DragDropEffects.None;
+            _dropHot = false;
+        }
+        if (_maxScroll > 0 && (d != null)) _autoScroll.Start();
+        Invalidate();
+        base.OnDragOver(e);
+    }
+
+    protected override void OnDragLeave(EventArgs e)
+    {
+        _dropHot = false;
+        _autoScroll.Stop();
+        Invalidate();
+        base.OnDragLeave(e);
+    }
+
+    protected override void OnDragDrop(DragEventArgs e)
+    {
+        _dropHot = false;
+        _autoScroll.Stop();
+        SettingsDrag d = SettingsDrag.Get(e);
+        if (d != null && d.FromDock)
+        {
+            if (DockItemDropped != null) DockItemDropped(d);
+        }
+        else if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (files != null && FilesDropped != null) FilesDropped(files);
+        }
+        Invalidate();
+        base.OnDragDrop(e);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(BackColor);
-        using (var nameFont = MoreAppsTheme.CaptionFont())
-        using (var subFont = MoreAppsTheme.SubcaptionFont())
-        using (var sectionFont = MoreAppsTheme.SectionFont())
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
+        for (int i = 0; i < _items.Count && i < _cells.Count; i++)
         {
-            for (int i = 0; i < _items.Count; i++)
+            Rectangle cell = _cells[i];
+            if (cell.Bottom < 0 || cell.Top > Height) continue;
+            AppGridItem item = _items[i];
+            if (item.IsSection)
             {
-                if (i >= _cells.Count) break;
-                var cell = _cells[i];
-                if (cell.Bottom < 0 || cell.Top > Height)
-                    continue;
-                var item = _items[i];
-                if (item == null) continue;
+                SettingsUi.Label(g, item.Caption, SettingsUi.Font(this, 10f, true), cell, SettingsUi.Muted, false);
+                continue;
+            }
+            bool hot = i == _hot;
+            bool dragging = SettingsDrag.Current != null && SettingsDrag.Current.Item != null &&
+                string.Equals(SettingsDrag.Current.Item.name, item.Caption, StringComparison.OrdinalIgnoreCase);
+            Rectangle r = new Rectangle(cell.X, cell.Y, cell.Width - 1, cell.Height - 1);
+            Color border = dragging ? _accent : (item.Pinned ? SettingsUi.Mix(SettingsUi.Border, _accent, .45f) : Color.Empty);
+            SettingsUi.Box(g, r, hot ? SettingsUi.Hover : SettingsUi.Raised, border, Dip(10));
 
-                if (item.IsSection)
-                {
-                    string title = item.Caption ?? "";
-                    TextRenderer.DrawText(e.Graphics, title, sectionFont, cell, MoreAppsTheme.Muted,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                    continue;
-                }
+            int icon = Math.Min(Dip(_iconSize), Math.Max(8, cell.Width - Dip(16)));
+            int ix = cell.X + (cell.Width - icon) / 2;
+            int iy = cell.Y + Dip(12);
+            if (item.App != null)
+                SettingsUi.DrawIcon(g, item.App.DisplayName, item.App.IconPath, item.App.LnkOrExe, new Rectangle(ix, iy, icon, icon));
 
-                bool hot = i == _hot;
-                int rad = Dip(MoreAppsTheme.TileCornerDip);
-                using (var path = DockForm.RoundPath(new Rectangle(cell.X, cell.Y, cell.Width - 1, cell.Height - 1), rad))
+            string cap = item.Caption ?? "";
+            string sub = item.Subcaption ?? "";
+            int labelTop = iy + icon + Dip(6);
+            Rectangle captionRect = new Rectangle(cell.X + Dip(6), labelTop, cell.Width - Dip(12), Dip(20));
+            if (string.IsNullOrEmpty(sub))
+            {
+                captionRect.Height = Dip(36);
+                TextRenderer.DrawText(g, cap, SettingsUi.Font(this, 9.5f, true), captionRect, SettingsUi.Text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.WordBreak |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            }
+            else
+                SettingsUi.Label(g, cap, SettingsUi.Font(this, 10f, true), captionRect, SettingsUi.Text, true);
+            if (!string.IsNullOrEmpty(sub))
+                SettingsUi.Label(g, sub, SettingsUi.Font(this, 8.5f, false),
+                    new Rectangle(cell.X + Dip(6), labelTop + Dip(19), cell.Width - Dip(12), Dip(16)), SettingsUi.Muted, true);
+
+            if (item.ShowPin || item.SelectMode)
+            {
+                Rectangle pr = PinRect(cell);
+                if (hot || item.Pinned || item.SelectMode)
                 {
-                    using (var b = new SolidBrush(hot ? MoreAppsTheme.Hover : MoreAppsTheme.Raised))
-                        e.Graphics.FillPath(b, path);
-                    if (hot || (item.SelectMode && item.Checked) || item.Pinned)
-                    {
-                        using (var pen = new Pen(item.Checked || item.Pinned ? _accent : MoreAppsTheme.BorderSoft, 1.25f))
-                            e.Graphics.DrawPath(pen, path);
-                    }
-                    int icon = _iconSize > 0 ? _iconSize : 96;
-                    int ix = cell.X + (cell.Width - icon) / 2;
-                    int iy = cell.Y + Dip(10);
-                    DrawAppIcon(e.Graphics, item, ix, iy, icon);
-                    string cap = item.Caption ?? (item.App != null ? item.App.DisplayName : "");
-                    string sub = item.Subcaption ?? "";
-                    int labelTop = iy + icon + Dip(6);
-                    int labelW = cell.Width - Dip(10);
-                    if (!string.IsNullOrEmpty(sub))
-                    {
-                        var tr = new Rectangle(cell.X + Dip(5), labelTop, labelW, Dip(18));
-                        TextRenderer.DrawText(e.Graphics, cap, nameFont, tr, MoreAppsTheme.Text,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                        var sr = new Rectangle(cell.X + Dip(5), labelTop + Dip(16), labelW, Dip(14));
-                        TextRenderer.DrawText(e.Graphics, sub, subFont, sr, MoreAppsTheme.Secondary,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                    }
-                    else
-                    {
-                        var tr = new Rectangle(cell.X + Dip(5), labelTop, labelW, Dip(30));
-                        TextRenderer.DrawText(e.Graphics, cap, nameFont, tr, MoreAppsTheme.Text,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.WordBreak |
-                            TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                    }
-                    if (item.ShowPin || item.SelectMode)
-                    {
-                        var pr = PinRect(cell);
-                        bool on = item.SelectMode ? item.Checked : item.Pinned;
-                        DrawPinBadge(e.Graphics, pr, on);
-                    }
+                    using (var b = new SolidBrush(hot ? SettingsUi.Mix(SettingsUi.Hover, Color.White, .08f) : SettingsUi.Surface))
+                        g.FillEllipse(b, pr);
                 }
+                int inset = Dip(7);
+                Rectangle gr = new Rectangle(pr.X + inset, pr.Y + inset, pr.Width - inset * 2, pr.Height - inset * 2);
+                SettingsUi.Glyph(g, "plus", gr, hot || item.Pinned ? _accent : SettingsUi.Muted);
+            }
+        }
+
+        Rectangle thumb = Thumb();
+        if (!thumb.IsEmpty)
+            SettingsUi.Box(g, thumb, _thumbDrag ? SettingsUi.Muted : SettingsUi.Border, Color.Empty, Dip(3));
+
+        if (_dropHot)
+        {
+            SettingsUi.Box(g, new Rectangle(1, 1, Width - 3, Height - 3), Color.Empty, _accent, Dip(10));
+            SettingsDrag d = SettingsDrag.Current;
+            if (d != null && d.FromDock)
+            {
+                int w = Math.Min(Width - Dip(20), Dip(340));
+                Rectangle banner = new Rectangle((Width - w) / 2, Dip(12), w, Dip(42));
+                SettingsUi.Box(g, banner, SettingsUi.Surface, _accent, Dip(10));
+                SettingsUi.Label(g, "Drop to remove " + d.Item.name + " from dock",
+                    SettingsUi.Font(this, 10f, true), banner, SettingsUi.Text, true);
             }
         }
     }
 
-    private void DrawPinBadge(Graphics g, Rectangle pr, bool on)
+    protected override void Dispose(bool disposing)
     {
-        using (var pb = new SolidBrush(on ? _accent : Color.FromArgb(200, 80, 84, 92)))
-            g.FillEllipse(pb, pr);
-        int cx = pr.X + pr.Width / 2;
-        int cy = pr.Y + pr.Height / 2;
-        if (on)
+        if (disposing)
         {
-            using (var ink = new SolidBrush(Color.FromArgb(255, 20, 22, 26)))
-            {
-                int r = Math.Max(2, pr.Width / 5);
-                g.FillEllipse(ink, cx - r, cy - r - 1, r * 2, r * 2);
-                Point[] tip = new Point[]
-                {
-                    new Point(cx - r / 2, cy + r / 2),
-                    new Point(cx + r / 2, cy + r / 2),
-                    new Point(cx, cy + r + r / 2)
-                };
-                g.FillPolygon(ink, tip);
-            }
+            _tip.Dispose();
+            _autoScroll.Dispose();
         }
-        else
-        {
-            using (var pen = new Pen(MoreAppsTheme.Muted, Math.Max(1f, Dip(1))))
-            {
-                g.DrawEllipse(pen, pr.X + 3, pr.Y + 3, pr.Width - 7, pr.Height - 7);
-                int arm = Math.Max(3, pr.Width / 5);
-                g.DrawLine(pen, cx - arm, cy, cx + arm, cy);
-                g.DrawLine(pen, cx, cy - arm, cx, cy + arm);
-            }
-        }
-    }
-
-    private void DrawAppIcon(Graphics g, AppGridItem item, int x, int y, int size)
-    {
-        if (item == null || item.App == null)
-            return;
-        string icon = item.App.IconPath;
-        string lnk = item.App.LnkOrExe;
-        if (!string.IsNullOrEmpty(lnk) && lnk.IndexOf('\n') >= 0)
-            lnk = lnk.Split('\n')[0];
-        try
-        {
-            Bitmap bmp = IconCache.Get(item.App.DisplayName, icon, lnk, size);
-            if (bmp != null)
-                g.DrawImage(bmp, x, y, size, size);
-        }
-        catch { }
+        base.Dispose(disposing);
     }
 }

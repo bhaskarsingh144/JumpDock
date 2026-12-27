@@ -126,10 +126,10 @@ public class DockForm : Form
         _tip.UseAnimation = false;
         _tip.UseFading = false;
 
-        _menu = new ContextMenuStrip();
-        _menu.Items.Add("Settings...", null, delegate { OpenSettings(); });
-        _menu.Items.Add("Reload", null, delegate { Rebuild(); });
-        _menu.Items.Add("Exit", null, delegate { Close(); });
+        _menu = SettingsUi.Menu();
+        SettingsUi.MenuItem(_menu, "Settings", delegate { OpenSettings(); });
+        SettingsUi.MenuItem(_menu, "Reload", delegate { AppCatalog.InvalidateScan(); Rebuild(); });
+        SettingsUi.MenuItem(_menu, "Exit", delegate { Close(); });
         // Do not set Form.ContextMenuStrip — it steals right-click from every tile.
 
         AllowDrop = true;
@@ -235,7 +235,7 @@ public class DockForm : Form
     private void LoadConfig()
     {
         _cfg = DockConfigStore.Load(_configPath);
-        if (_cfg.items == null || _cfg.items.Count == 0)
+        if (_cfg.items == null || (_cfg.items.Count == 0 && !_cfg.setupComplete))
             AppCatalog.SeedIfEmpty(_cfg, _configPath);
         if (!_cfg.setupComplete)
             _firstRunPending = true;
@@ -318,19 +318,36 @@ public class DockForm : Form
 
     internal void OpenSettings(bool selectAppsTab, bool firstRunHint)
     {
-        PlaceBar(true, false);
+        PlaceBar(true, true);
         using (var dlg = new DockSettingsForm(this, _configPath, _cfg, selectAppsTab, firstRunHint))
         {
-            if (dlg.ShowDialog(this) != DialogResult.OK)
+            _settings = dlg;
+            try
             {
-                // Live pin edits may have saved already — reload bar.
-                ReloadFromDisk();
-                return;
+                if (dlg.ShowDialog(this) != DialogResult.OK)
+                {
+                    // Live pin edits may have saved already — reload bar.
+                    ReloadFromDisk();
+                    return;
+                }
+                _cfg = dlg.Result;
+                DockConfigStore.Save(_cfg, _configPath);
+                Rebuild();
             }
-            _cfg = dlg.Result;
-            DockConfigStore.Save(_cfg, _configPath);
-            Rebuild();
+            finally
+            {
+                _settings = null;
+            }
         }
+    }
+
+    private DockSettingsForm _settings;
+
+    internal bool DropSettingsApp(SettingsDrag drag, int index)
+    {
+        if (_settings == null || _settings.IsDisposed || drag == null) return false;
+        _settings.DropOnActualDock(drag, index);
+        return true;
     }
 
     internal void ReloadFromDisk()
@@ -383,10 +400,7 @@ public class DockForm : Form
         if (toIndex >= _cfg.items.Count) toIndex = _cfg.items.Count - 1;
         if (fromIndex == toIndex)
             return;
-        var item = _cfg.items[fromIndex];
-        _cfg.items.RemoveAt(fromIndex);
-        if (toIndex > fromIndex) toIndex--;
-        _cfg.items.Insert(toIndex, item);
+        DockPinEditor.Move(_cfg, fromIndex, toIndex);
         SaveConfigAndRebuild();
     }
 
@@ -481,6 +495,14 @@ public class DockForm : Form
                 pointerOnUs = true;
             bool pressing = (Control.MouseButtons & MouseButtons.Left) == MouseButtons.Left
                 && Bounds.Contains(pt);
+            if (_settings != null && !_settings.IsDisposed)
+            {
+                // Keep the dock available as a drop target while its settings are open.
+                PlaceBar(true, true);
+                if (IsHandleCreated)
+                    ShellChrome.PinSoon(Handle);
+                return;
+            }
             ShellEdge edge = _topEdge ? ShellEdge.Top : ShellEdge.Bottom;
             ShellView view = ShellChrome.Decide(edge, pointerOnUs, pressing, false);
             if (view == ShellView.Park)
@@ -1090,6 +1112,13 @@ public class IconTile : Panel
 
     protected override void OnDragEnter(DragEventArgs drgevent)
     {
+        if (SettingsDrag.Get(drgevent) != null)
+        {
+            drgevent.Effect = DragDropEffects.Move;
+            _dropHot = true;
+            Invalidate();
+            return;
+        }
         if (AcceptDrop(drgevent))
         {
             drgevent.Effect = HasDockIndex(drgevent) ? DragDropEffects.Move : DragDropEffects.Copy;
@@ -1103,6 +1132,11 @@ public class IconTile : Panel
 
     protected override void OnDragOver(DragEventArgs drgevent)
     {
+        if (SettingsDrag.Get(drgevent) != null)
+        {
+            drgevent.Effect = DragDropEffects.Move;
+            return;
+        }
         if (AcceptDrop(drgevent))
             drgevent.Effect = HasDockIndex(drgevent) ? DragDropEffects.Move : DragDropEffects.Copy;
         else
@@ -1123,12 +1157,22 @@ public class IconTile : Panel
         Invalidate();
         if (_host == null)
             return;
+        SettingsDrag settingsDrag = SettingsDrag.Get(drgevent);
+        if (settingsDrag != null)
+        {
+            DockForm host = _host;
+            int index = _overflow ? -1 : _itemIndex;
+            host.BeginInvoke(new Action(delegate { host.DropSettingsApp(settingsDrag, index); }));
+            return;
+        }
         if (HasDockIndex(drgevent) && !_overflow && _itemIndex >= 0)
         {
             try
             {
                 int from = int.Parse(drgevent.Data.GetData(DataFormats.Text).ToString());
-                _host.ReorderItems(from, _itemIndex);
+                DockForm host = _host;
+                int to = _itemIndex;
+                host.BeginInvoke(new Action(delegate { host.ReorderItems(from, to); }));
             }
             catch { }
             return;

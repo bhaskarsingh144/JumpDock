@@ -69,6 +69,17 @@ public static class AppCatalog
         _scanCache = null;
     }
 
+    internal static void ReplaceScanCache(List<CatalogApp> scan)
+    {
+        _scanCache = scan;
+        _scanCacheTick = Environment.TickCount;
+    }
+
+    internal static List<CatalogApp> PeekScanCache()
+    {
+        return _scanCache;
+    }
+
     public static CatalogApp FindByName(IList<CatalogApp> apps, string name)
     {
         if (apps == null || string.IsNullOrEmpty(name))

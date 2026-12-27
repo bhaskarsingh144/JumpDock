@@ -7,15 +7,7 @@ public static class DialogUi
 {
     public static int Dpi(Control c)
     {
-        int dpi = 96;
-        try
-        {
-            if (c != null && c.IsHandleCreated)
-                dpi = c.DeviceDpi;
-        }
-        catch { }
-        if (dpi < 96) dpi = 96;
-        return dpi;
+        return SettingsUi.Dpi(c);
     }
 
     /// <summary>96-DPI design pixels -> physical pixels for current monitor.</summary>

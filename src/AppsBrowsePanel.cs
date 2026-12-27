@@ -3,18 +3,13 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 
 public sealed class AppsBrowsePanel : Panel
 {
-    private enum MoreTab
-    {
-        Installed = 0,
-        External = 1
-    }
-
+    private enum MoreTab { Installed = 0, External = 1 }
     private static MoreTab _sessionTab = MoreTab.Installed;
 
     private readonly DockForm _host;
@@ -22,26 +17,32 @@ public sealed class AppsBrowsePanel : Panel
     private readonly string _configPath;
     private int _iconSize;
     private readonly AppIconGrid _grid;
-    private readonly Panel _header;
-    private readonly Label _title;
-    private readonly Panel _tabs;
-    private readonly Label _tabInstalled;
-    private readonly Label _tabExternal;
-    private readonly Panel _searchHost;
-    private readonly TextBox _search;
+    private readonly DockPreviewStrip _dock;
+    private readonly SettingsButton _installed;
+    private readonly SettingsButton _external;
+    private readonly SettingsButton _refresh;
+    private readonly SettingsInput _search;
     private readonly List<AppGridItem> _allItems = new List<AppGridItem>();
+    private readonly List<FileSystemWatcher> _watchers = new List<FileSystemWatcher>();
+    private readonly System.Windows.Forms.Timer _watchTimer;
+    private readonly HashSet<string> _newApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly Stack<Snapshot> _undo = new Stack<Snapshot>();
     private MoreTab _tab;
-    private Color _pinAccent;
-    private bool _searchFocused;
-
-    private Timer _tabTimer;
-    private int _tabElapsed;
-    private float _tabPillX;
-    private float _tabPillFrom;
-    private float _tabPillTo;
-    private bool _tabAnimating;
+    private bool _scanning;
+    private bool _rescanPending;
+    private bool _watchersStarted;
+    private string _notice = "";
+    private ContextMenuStrip _context;
 
     public event EventHandler PinsChanged;
+    internal event EventHandler StateChanged;
+    internal Func<bool> SaveChanges;
+
+    private sealed class Snapshot
+    {
+        public List<DockItem> Items;
+        public List<DockItem> Library;
+    }
 
     public AppsBrowsePanel(DockForm host, DockConfig cfg, string configPath, int iconSize)
     {
@@ -50,78 +51,71 @@ public sealed class AppsBrowsePanel : Panel
         _configPath = configPath;
         _iconSize = iconSize > 0 ? iconSize : DockDefaults.DefaultMoreIconSize;
         _tab = _sessionTab;
-        _pinAccent = DockAccent.FromConfig(cfg);
-        if (_pinAccent.IsEmpty)
-            _pinAccent = MoreAppsTheme.Accent;
-
         DoubleBuffered = true;
-        BackColor = MoreAppsTheme.Bg;
+        BackColor = SettingsUi.Bg;
+        SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
 
-        _header = new Panel { Dock = DockStyle.Top, BackColor = MoreAppsTheme.Bg };
-        _title = new Label
-        {
-            Text = "Apps",
-            ForeColor = MoreAppsTheme.Text,
-            Font = MoreAppsTheme.TitleFont(),
-            AutoSize = true,
-            BackColor = Color.Transparent
-        };
+        _dock = new DockPreviewStrip();
+        _dock.Bind(_cfg);
+        _dock.AppDropped += delegate(SettingsDrag d, int index) { DropApp(d, index); };
+        _dock.FilesDropped += delegate(string[] files, int index) { AddFiles(files, index); };
+        _dock.RemoveRequested += delegate(DockItem item) { RemoveApp(item.name); };
+        _dock.ContextRequested += ShowDockContext;
 
-        _tabs = new Panel { BackColor = MoreAppsTheme.Chip };
-        _tabInstalled = MakeTabLabel("Installed");
-        _tabExternal = MakeTabLabel("External");
-        _tabInstalled.Click += delegate { SetTab(MoreTab.Installed); };
-        _tabExternal.Click += delegate { SetTab(MoreTab.External); };
-        _tabs.Controls.Add(_tabInstalled);
-        _tabs.Controls.Add(_tabExternal);
-        _tabs.Paint += PaintTabs;
-        _tabs.Resize += delegate { LayoutTabs(); SyncTabPillImmediate(); };
+        _installed = new SettingsButton("Installed");
+        _external = new SettingsButton("External");
+        _installed.Click += delegate { SetTab(MoreTab.Installed); };
+        _external.Click += delegate { SetTab(MoreTab.External); };
+        _refresh = new SettingsButton("Refresh");
+        _refresh.Click += delegate { RefreshCatalog(); };
+        _search = new SettingsInput("Search apps", true);
+        _search.Box.TextChanged += delegate { ApplyFilter(false); };
 
-        _searchHost = new Panel { BackColor = MoreAppsTheme.Raised };
-        _searchHost.Paint += PaintSearchHost;
-        _search = new TextBox
-        {
-            BorderStyle = BorderStyle.None,
-            BackColor = MoreAppsTheme.Raised,
-            ForeColor = MoreAppsTheme.Text,
-            Font = DialogUi.UiFont(9.5f, FontStyle.Regular)
-        };
-        try { _search.AutoCompleteMode = AutoCompleteMode.None; } catch { }
-        _search.TextChanged += delegate { ApplyFilter(); };
-        _search.GotFocus += delegate { _searchFocused = true; _searchHost.Invalidate(); };
-        _search.LostFocus += delegate { _searchFocused = false; _searchHost.Invalidate(); };
-        _searchHost.Controls.Add(_search);
-
-        _header.Controls.Add(_title);
-        _header.Controls.Add(_tabs);
-        _header.Controls.Add(_searchHost);
-
-        _grid = new AppIconGrid { Dock = DockStyle.Fill, IconSize = _iconSize };
-        _grid.AccentColor = _pinAccent;
-        _grid.BackColor = MoreAppsTheme.Bg;
+        _grid = new AppIconGrid { IconSize = _iconSize, AccentColor = SettingsUi.Accent };
+        _grid.BackColor = SettingsUi.Bg;
         _grid.ItemClick += delegate(object s, AppGridItem item) { Launch(item); };
-        _grid.PinClick += delegate(object s, AppGridItem item) { TogglePin(item); };
+        _grid.PinClick += delegate(object s, AppGridItem item) { AddCatalogApp(item.App, VisibleCount()); };
+        _grid.ContextRequested += ShowLibraryContext;
+        _grid.DockItemDropped += delegate(SettingsDrag d) { RemoveApp(d.Item.name); };
+        _grid.FilesDropped += delegate(string[] files) { AddFiles(files, VisibleCount()); };
 
+        Controls.Add(_dock);
+        Controls.Add(_installed);
+        Controls.Add(_external);
+        Controls.Add(_search);
+        Controls.Add(_refresh);
         Controls.Add(_grid);
-        Controls.Add(_header);
+
+        _watchTimer = new System.Windows.Forms.Timer { Interval = 900 };
+        _watchTimer.Tick += delegate
+        {
+            _watchTimer.Stop();
+            RefreshCatalog();
+        };
 
         Resize += delegate { LayoutChrome(); };
         HandleCreated += delegate
         {
             LayoutChrome();
-            PaintTabState();
-            SyncTabPillImmediate();
             ReloadGrid();
+            StartWatching();
         };
+        UpdateTabs();
     }
+
+    private int P(int v) { return SettingsUi.Px(this, v); }
+
+    private int VisibleCount()
+    {
+        return _cfg == null || _cfg.items == null ? 0 : Math.Min(DockPinEditor.Capacity(_cfg), _cfg.items.Count);
+    }
+
+    internal bool CanUndo { get { return _undo.Count > 0; } }
 
     public void BindConfig(DockConfig cfg)
     {
         _cfg = cfg;
-        _pinAccent = DockAccent.FromConfig(cfg);
-        if (_pinAccent.IsEmpty)
-            _pinAccent = MoreAppsTheme.Accent;
-        _grid.AccentColor = _pinAccent;
+        _dock.Bind(cfg);
         ReloadGrid();
     }
 
@@ -133,258 +127,166 @@ public sealed class AppsBrowsePanel : Panel
 
     public void FocusSearch()
     {
-        try { _search.Focus(); } catch { }
+        try { _search.Box.Focus(); } catch { }
     }
 
-    private Label MakeTabLabel(string text)
+    internal void ClearSearch()
     {
-        return new Label
-        {
-            Text = text,
-            TextAlign = ContentAlignment.MiddleCenter,
-            Cursor = Cursors.Hand,
-            BackColor = Color.Transparent,
-            ForeColor = MoreAppsTheme.Muted,
-            Font = MoreAppsTheme.TabFont(false)
-        };
+        _search.Box.Text = "";
     }
+
+    internal bool HasSearch { get { return _search.Box.TextLength > 0; } }
+    internal bool ContainsFocusText() { return _search.Box.Focused; }
 
     private void SetTab(MoreTab tab)
     {
         if (_tab == tab) return;
         _tab = tab;
         _sessionTab = tab;
-        PaintTabState();
-        ReloadGrid();
-        BeginTabPillAnimation();
+        UpdateTabs();
+        ReloadGrid(false);
     }
 
-    private void PaintTabState()
+    private void UpdateTabs()
     {
-        bool installed = _tab == MoreTab.Installed;
-        _tabInstalled.ForeColor = installed ? MoreAppsTheme.Text : MoreAppsTheme.Muted;
-        _tabInstalled.Font = MoreAppsTheme.TabFont(installed);
-        _tabExternal.ForeColor = !installed ? MoreAppsTheme.Text : MoreAppsTheme.Muted;
-        _tabExternal.Font = MoreAppsTheme.TabFont(!installed);
-        _tabs.Invalidate();
+        _installed.Selected = _tab == MoreTab.Installed;
+        _external.Selected = _tab == MoreTab.External;
+        _installed.Quiet = !_installed.Selected;
+        _external.Quiet = !_external.Selected;
+        _installed.Invalidate();
+        _external.Invalidate();
     }
 
-    private void SyncTabPillImmediate()
-    {
-        Label active = _tab == MoreTab.Installed ? _tabInstalled : _tabExternal;
-        if (active == null) return;
-        _tabPillX = active.Left;
-        _tabPillFrom = _tabPillX;
-        _tabPillTo = _tabPillX;
-        _tabAnimating = false;
-        _tabs.Invalidate();
-    }
-
-    private void BeginTabPillAnimation()
-    {
-        Label active = _tab == MoreTab.Installed ? _tabInstalled : _tabExternal;
-        if (active == null) return;
-        _tabPillFrom = _tabPillX;
-        _tabPillTo = active.Left;
-        _tabElapsed = 0;
-        _tabAnimating = true;
-        if (_tabTimer != null) { _tabTimer.Stop(); _tabTimer.Dispose(); }
-        _tabTimer = new Timer { Interval = 16 };
-        _tabTimer.Tick += delegate
-        {
-            _tabElapsed += 16;
-            double t = Math.Min(1.0, _tabElapsed / (double)MoreAppsTheme.TabAnimMs);
-            double e = MoreAppsTheme.Ease(t);
-            _tabPillX = (float)(_tabPillFrom + (_tabPillTo - _tabPillFrom) * e);
-            _tabs.Invalidate();
-            if (t >= 1.0)
-            {
-                _tabAnimating = false;
-                _tabPillX = _tabPillTo;
-                _tabTimer.Stop();
-                _tabTimer.Dispose();
-                _tabTimer = null;
-            }
-        };
-        _tabTimer.Start();
-    }
-
-    private void PaintTabs(object sender, PaintEventArgs e)
-    {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        int rad = DialogUi.Px(this, MoreAppsTheme.ChipCornerDip);
-        using (var path = DockForm.RoundPath(new Rectangle(0, 0, Math.Max(1, _tabs.Width - 1), Math.Max(1, _tabs.Height - 1)), rad))
-        {
-            using (var b = new SolidBrush(MoreAppsTheme.Chip))
-                e.Graphics.FillPath(b, path);
-            using (var pen = new Pen(MoreAppsTheme.Border, 1f))
-                e.Graphics.DrawPath(pen, path);
-        }
-        if (_tabInstalled == null) return;
-        int pad = DialogUi.Px(this, 3);
-        int pillW = Math.Max(20, _tabInstalled.Width);
-        int pillH = Math.Max(18, _tabs.ClientSize.Height - pad * 2);
-        int pillX = (int)Math.Round(_tabPillX);
-        if (!_tabAnimating)
-        {
-            Label active = _tab == MoreTab.Installed ? _tabInstalled : _tabExternal;
-            if (active != null) pillX = active.Left;
-        }
-        Rectangle r = new Rectangle(pillX + 2, pad, pillW - 4, pillH);
-        if (r.Width < 4 || r.Height < 4) return;
-        using (var path = DockForm.RoundPath(r, DialogUi.Px(this, 6)))
-        {
-            using (var fill = new SolidBrush(MoreAppsTheme.Selected))
-                e.Graphics.FillPath(fill, path);
-            using (var pen = new Pen(MoreAppsTheme.Accent, 1.5f))
-                e.Graphics.DrawPath(pen, path);
-        }
-    }
-
-    private void PaintSearchHost(object sender, PaintEventArgs e)
-    {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        int rad = Math.Max(4, _searchHost.Height / 2);
-        using (var path = DockForm.RoundPath(new Rectangle(0, 0, Math.Max(1, _searchHost.Width - 1), Math.Max(1, _searchHost.Height - 1)), rad))
-        {
-            using (var b = new SolidBrush(MoreAppsTheme.Raised))
-                e.Graphics.FillPath(b, path);
-            using (var pen = new Pen(_searchFocused ? MoreAppsTheme.Accent : MoreAppsTheme.BorderSoft, _searchFocused ? 1.5f : 1f))
-                e.Graphics.DrawPath(pen, path);
-        }
-    }
-
-    private void LayoutTabs()
-    {
-        int pad = DialogUi.Px(this, 3);
-        int half = Math.Max(20, (_tabs.ClientSize.Width - pad * 2) / 2);
-        int h = Math.Max(20, _tabs.ClientSize.Height - pad * 2);
-        _tabInstalled.SetBounds(pad, pad, half, h);
-        _tabExternal.SetBounds(pad + half, pad, Math.Max(20, _tabs.ClientSize.Width - pad - half - pad), h);
-        _tabInstalled.BringToFront();
-        _tabExternal.BringToFront();
-    }
+    private int _dockLabelY;
+    private int _toolbarY;
 
     private void LayoutChrome()
     {
-        if (_header == null || _title == null || _tabs == null || _searchHost == null)
-            return;
-        int pad = DialogUi.Px(this, 16);
-        // Fixed recipe — no overlapping rows:
-        // title (28) + gap(10) + tabs(36) + gap(10) + search(34) + bottom(12)
-        int titleH = DialogUi.Px(this, 28);
-        int gap = DialogUi.Px(this, 10);
-        int tabH = DialogUi.Px(this, 36);
-        int searchH = DialogUi.Px(this, 34);
-        int bottom = DialogUi.Px(this, 12);
-        int y = DialogUi.Px(this, 8);
-        _header.Height = y + titleH + gap + tabH + gap + searchH + bottom;
+        if (_grid == null) return;
+        int pad = P(24);
+        int w = Math.Max(40, ClientSize.Width - pad * 2);
+        int y = P(4);
+        _dockLabelY = y;
+        y += P(30);
+        bool compact = ClientSize.Height < P(560);
+        int dockH = _dock.PreferredStripHeight(w, compact);
+        _dock.SetBounds(pad, y, w, dockH);
+        y += dockH + P(18);
+        _toolbarY = y;
 
-        _title.Font = MoreAppsTheme.TitleFont();
-        _title.AutoSize = true;
-        _title.Location = new Point(pad, y + Math.Max(0, (titleH - _title.PreferredHeight) / 2));
-        y += titleH + gap;
-
-        _tabs.SetBounds(pad, y, Math.Max(40, _header.ClientSize.Width - pad * 2), tabH);
-        LayoutTabs();
-        y += tabH + gap;
-
-        _searchHost.SetBounds(pad, y, Math.Max(40, _header.ClientSize.Width - pad * 2), searchH);
-        int sPad = DialogUi.Px(this, 12);
-        _search.SetBounds(sPad, (searchH - DialogUi.Px(this, 20)) / 2,
-            Math.Max(20, _searchHost.Width - sPad * 2), DialogUi.Px(this, 20));
-        ApplySearchRegion();
-        _grid.IconSize = _iconSize;
+        int h = P(38);
+        int tabW = P(104);
+        _installed.SetBounds(pad, y, tabW, h);
+        _external.SetBounds(pad + tabW + P(4), y, tabW, h);
+        int refreshW = P(88);
+        int right = pad + w;
+        _refresh.SetBounds(right - refreshW, y, refreshW, h);
+        int searchX = _external.Right + P(12);
+        int searchW = _refresh.Left - P(8) - searchX;
+        if (searchW < P(140))
+        {
+            y += h + P(8);
+            _search.SetBounds(pad, y, w, h);
+        }
+        else
+            _search.SetBounds(searchX, y, searchW, h);
+        _search.Arrange();
+        y += h + P(12);
+        _grid.SetBounds(pad, y, w, Math.Max(20, ClientSize.Height - y - P(8)));
+        Invalidate();
     }
 
-    private void ApplySearchRegion()
+    protected override void OnPaint(PaintEventArgs e)
     {
-        if (_searchHost.Width < 8 || _searchHost.Height < 8) return;
-        int rad = Math.Max(4, _searchHost.Height / 2);
-        using (var path = DockForm.RoundPath(new Rectangle(0, 0, _searchHost.Width, _searchHost.Height), rad))
-        {
-            var old = _searchHost.Region;
-            _searchHost.Region = new Region(path);
-            if (old != null) old.Dispose();
-        }
+        base.OnPaint(e);
+        Graphics g = e.Graphics;
+        int pad = P(24);
+        int w = Math.Max(1, Width - pad * 2);
+        string title = "Your dock";
+        Font f = SettingsUi.Font(this, 11f, true);
+        SettingsUi.Label(g, title, f, new Rectangle(pad, _dockLabelY, P(100), P(24)), SettingsUi.Text, false);
+        int count = VisibleCount();
+        string capacity = count + " / " + DockPinEditor.Capacity(_cfg);
+        SettingsUi.Label(g, capacity, SettingsUi.Font(this, 9.5f, false),
+            new Rectangle(pad + P(92), _dockLabelY, P(80), P(24)), SettingsUi.Muted, false);
+
+        string hint = _notice;
+        if (string.IsNullOrEmpty(hint))
+            hint = "Drag apps here to add or rearrange";
+        Rectangle hr = new Rectangle(pad + P(170), _dockLabelY, Math.Max(1, w - P(170)), P(24));
+        TextRenderer.DrawText(g, hint, SettingsUi.Font(this, 9.5f, false), hr,
+            string.IsNullOrEmpty(_notice) ? SettingsUi.Muted : SettingsUi.Accent,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
+            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }
 
     public void ReloadGrid()
     {
+        ReloadGrid(true);
+    }
+
+    private void ReloadGrid(bool preserve)
+    {
         if (_cfg == null) return;
-        var scan = AppCatalog.ScanCached();
+        List<CatalogApp> scan = AppCatalog.ScanCached();
+        BuildItems(scan);
+        _dock.Bind(_cfg);
+        _grid.AccentColor = SettingsUi.Accent;
+        LayoutChrome();
+        ApplyFilter(preserve);
+    }
+
+    private void BuildItems(List<CatalogApp> scan)
+    {
         _allItems.Clear();
-        int max = _cfg.maxVisible > 0 ? _cfg.maxVisible : DockDefaults.DefaultMaxVisible;
+        int max = DockPinEditor.Capacity(_cfg);
+        bool wantExternal = _tab == MoreTab.External;
         var onDock = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var overflow = new List<AppGridItem>();
-        bool wantExternal = _tab == MoreTab.External;
 
         if (_cfg.items != null)
         {
             for (int i = 0; i < _cfg.items.Count; i++)
             {
-                if (_cfg.items[i] != null && !string.IsNullOrEmpty(_cfg.items[i].name))
-                    onDock.Add(_cfg.items[i].name);
-            }
-            for (int i = max; i < _cfg.items.Count; i++)
-            {
-                var di = _cfg.items[i];
+                DockItem di = _cfg.items[i];
                 if (di == null) continue;
-                var cat = AppCatalog.FindByName(scan, di.name);
-                if (cat == null)
-                {
-                    cat = new CatalogApp
-                    {
-                        Id = "name:" + di.name,
-                        DisplayName = di.name,
-                        Kind = "lnk",
-                        LnkOrExe = DockConfigStore.Expand(di.lnk),
-                        IconPath = DockConfigStore.Expand(di.icon),
-                        Installed = true,
-                        Group = AppCategories.Other,
-                        Origin = "curated"
-                    };
-                }
-                if (wantExternal != AppCatalog.IsExternal(cat))
-                    continue;
+                if (!string.IsNullOrEmpty(di.name)) onDock.Add(di.name);
+                if (i < max) continue;
+                CatalogApp cat = AppCatalog.FindByName(scan, di.name) ?? FromDockItem(di);
                 overflow.Add(MakeTile(cat, true));
             }
         }
-
+        // Overflow is shared by both tabs so a displaced app is always easy to find.
         if (overflow.Count > 0)
         {
-            _allItems.Add(new AppGridItem { IsSection = true, Caption = "On dock" });
-            for (int i = 0; i < overflow.Count; i++)
-                _allItems.Add(overflow[i]);
+            _allItems.Add(new AppGridItem { IsSection = true, Caption = "Overflow  ·  " + overflow.Count });
+            _allItems.AddRange(overflow);
+        }
+
+        var candidates = new List<CatalogApp>();
+        if (scan != null) candidates.AddRange(scan);
+        if (_cfg.libraryItems != null)
+        {
+            foreach (DockItem custom in _cfg.libraryItems)
+            {
+                if (custom != null && AppCatalog.FindByName(candidates, custom.name) == null)
+                    candidates.Add(FromDockItem(custom));
+            }
         }
 
         var byGroup = new Dictionary<string, List<AppGridItem>>(StringComparer.OrdinalIgnoreCase);
         var groupOrder = new List<string>();
-        for (int i = 0; i < scan.Count; i++)
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (CatalogApp cat in candidates)
         {
-            var cat = scan[i];
-            if (cat == null || string.IsNullOrEmpty(cat.DisplayName))
-                continue;
+            if (cat == null || string.IsNullOrEmpty(cat.DisplayName)) continue;
             bool isExt = AppCatalog.IsExternal(cat);
-            if (wantExternal)
-            {
-                if (!isExt) continue;
-            }
-            else
-            {
-                if (isExt || !cat.Installed) continue;
-            }
-            if (onDock.Contains(cat.DisplayName))
-            {
-                int idx = IndexOfName(cat.DisplayName);
-                if (idx >= 0 && idx < max) continue;
-                if (idx >= max) continue;
-            }
+            if (wantExternal != isExt) continue;
+            if (!isExt && !cat.Installed) continue;
+            if (onDock.Contains(cat.DisplayName) || !seen.Add(cat.DisplayName)) continue;
             string group = string.IsNullOrEmpty(cat.Group) ? AppCategories.Other : cat.Group;
-            if (wantExternal)
-                group = "Web apps";
-            else
-                group = AppCategories.Resolve(cat.DisplayName, cat.LnkOrExe, group);
+            group = wantExternal ? "Web apps" : AppCategories.Resolve(cat.DisplayName, cat.LnkOrExe, group);
+            if (_newApps.Contains(cat.DisplayName)) group = "New";
             List<AppGridItem> bucket;
             if (!byGroup.TryGetValue(group, out bucket))
             {
@@ -392,75 +294,86 @@ public sealed class AppsBrowsePanel : Panel
                 byGroup[group] = bucket;
                 groupOrder.Add(group);
             }
-            bucket.Add(MakeTile(cat, onDock.Contains(cat.DisplayName)));
+            bucket.Add(MakeTile(cat, false));
         }
 
         groupOrder.Sort(delegate(string a, string b)
         {
+            if (a == b) return 0;
+            if (a == "New") return -1;
+            if (b == "New") return 1;
             int c = AppCategories.Rank(a).CompareTo(AppCategories.Rank(b));
             if (c != 0) return c;
             return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
         });
-        int availableCount = 0;
-        for (int g = 0; g < groupOrder.Count; g++)
+
+        int available = 0;
+        foreach (string group in groupOrder)
         {
-            List<AppGridItem> bucket = byGroup[groupOrder[g]];
-            if (bucket == null || bucket.Count == 0) continue;
+            List<AppGridItem> bucket = byGroup[group];
             bucket.Sort(CompareJumpThenName);
-            _allItems.Add(new AppGridItem { IsSection = true, Caption = groupOrder[g] });
-            for (int i = 0; i < bucket.Count; i++)
-            {
-                _allItems.Add(bucket[i]);
-                availableCount++;
-            }
+            _allItems.Add(new AppGridItem { IsSection = true, Caption = group == "New" ? "Newly installed" : group });
+            _allItems.AddRange(bucket);
+            available += bucket.Count;
         }
-        if (availableCount == 0)
+        if (available == 0 && overflow.Count == 0)
         {
             _allItems.Add(new AppGridItem
             {
                 IsSection = true,
-                Caption = wantExternal ? "Web app tiles appear here" : "No other installed apps found"
+                Caption = wantExternal ? "No web apps available" : "No other installed apps found"
             });
         }
-        ApplyFilter();
+    }
+
+    private static CatalogApp FromDockItem(DockItem di)
+    {
+        return new CatalogApp
+        {
+            Id = "name:" + di.name,
+            DisplayName = di.name,
+            Kind = "lnk",
+            LnkOrExe = DockConfigStore.Expand(di.lnk),
+            IconPath = DockConfigStore.Expand(di.icon),
+            Installed = true,
+            Group = AppCategories.Other,
+            Origin = "retained"
+        };
     }
 
     private static AppGridItem MakeTile(CatalogApp cat, bool pinned)
     {
-        string jump = JumpLists.LabelOf(cat != null ? cat.DisplayName : null);
+        string jump = JumpLists.LabelOf(cat.DisplayName);
         return new AppGridItem
         {
             App = cat,
-            Caption = cat != null ? cat.DisplayName : "",
-            Subcaption = string.IsNullOrEmpty(jump) ? "" : jump,
+            Caption = cat.DisplayName,
+            Subcaption = pinned ? "" : (string.IsNullOrEmpty(jump) ? "" : jump),
             ShowPin = true,
-            Pinned = pinned,
-            SelectMode = false
+            Pinned = pinned
         };
     }
 
     private static int CompareJumpThenName(AppGridItem a, AppGridItem b)
     {
-        bool ja = a != null && a.App != null && JumpLists.Supports(a.App.DisplayName);
-        bool jb = b != null && b.App != null && JumpLists.Supports(b.App.DisplayName);
+        bool ja = JumpLists.Supports(a.App.DisplayName);
+        bool jb = JumpLists.Supports(b.App.DisplayName);
         if (ja != jb) return ja ? -1 : 1;
-        return string.Compare(a != null ? a.Caption : "", b != null ? b.Caption : "", StringComparison.OrdinalIgnoreCase);
+        return string.Compare(a.Caption, b.Caption, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void ApplyFilter()
+    private void ApplyFilter(bool preserve)
     {
-        string q = _search != null ? (_search.Text ?? "").Trim() : "";
+        string q = (_search.Box.Text ?? "").Trim();
         if (q.Length == 0)
         {
-            _grid.SetItems(_allItems);
+            _grid.SetItems(_allItems, preserve);
             return;
         }
         var filtered = new List<AppGridItem>();
         string section = null;
-        for (int i = 0; i < _allItems.Count; i++)
+        foreach (AppGridItem it in _allItems)
         {
-            AppGridItem it = _allItems[i];
-            if (it == null) continue;
             if (it.IsSection) { section = it.Caption; continue; }
             string cap = it.Caption ?? "";
             string sub = it.Subcaption ?? "";
@@ -474,19 +387,285 @@ public sealed class AppsBrowsePanel : Panel
             }
             filtered.Add(it);
         }
-        _grid.SetItems(filtered);
+        if (filtered.Count == 0)
+            filtered.Add(new AppGridItem { IsSection = true, Caption = "No apps match \"" + q + "\"" });
+        _grid.SetItems(filtered, preserve);
     }
 
-    private int IndexOfName(string name)
+    private Snapshot TakeSnapshot()
     {
-        if (_cfg == null || _cfg.items == null) return -1;
-        for (int i = 0; i < _cfg.items.Count; i++)
+        return new Snapshot
         {
-            if (_cfg.items[i] != null &&
-                string.Equals(_cfg.items[i].name, name, StringComparison.OrdinalIgnoreCase))
-                return i;
+            Items = DockPinEditor.CopyAll(_cfg.items),
+            Library = DockPinEditor.CopyAll(_cfg.libraryItems)
+        };
+    }
+
+    private void Restore(Snapshot s)
+    {
+        _cfg.items = DockPinEditor.CopyAll(s.Items);
+        _cfg.libraryItems = DockPinEditor.CopyAll(s.Library);
+    }
+
+    private bool Save()
+    {
+        if (SaveChanges != null) return SaveChanges();
+        try
+        {
+            DockConfigStore.Save(_cfg, _configPath);
+            if (_host != null) _host.RefreshPins();
+            return true;
         }
-        return -1;
+        catch { return false; }
+    }
+
+    private void Mutate(Func<string> change)
+    {
+        if (_cfg == null) return;
+        Snapshot before = TakeSnapshot();
+        string message;
+        try { message = change(); }
+        catch (Exception ex)
+        {
+            Restore(before);
+            Notify("Could not change dock: " + ex.Message);
+            return;
+        }
+        if (message == null) return;
+        _cfg.setupComplete = true;
+        if (!Save())
+        {
+            Restore(before);
+            Notify("Could not save changes");
+        }
+        else
+        {
+            _undo.Push(before);
+            Notify(message);
+        }
+        AfterChange();
+    }
+
+    private void Notify(string message)
+    {
+        _notice = message ?? "";
+        Invalidate();
+    }
+
+    private void AfterChange()
+    {
+        ReloadGrid(true);
+        if (PinsChanged != null) PinsChanged(this, EventArgs.Empty);
+        if (StateChanged != null) StateChanged(this, EventArgs.Empty);
+    }
+
+    internal void Undo()
+    {
+        if (_undo.Count == 0) return;
+        Snapshot before = TakeSnapshot();
+        Restore(_undo.Peek());
+        if (!Save())
+        {
+            Restore(before);
+            Notify("Could not save changes");
+            return;
+        }
+        _undo.Pop();
+        Notify("Undid the last dock change");
+        AfterChange();
+    }
+
+    private static string PlacementMessage(string name, DockItem displaced)
+    {
+        if (displaced != null)
+            return name + " added  ·  " + displaced.name + " moved to overflow";
+        return name + " is on your dock";
+    }
+
+    private void ForgetRetained(string name)
+    {
+        if (_cfg.libraryItems == null) return;
+        int i = DockPinEditor.IndexOf(_cfg.libraryItems, name);
+        if (i >= 0) _cfg.libraryItems.RemoveAt(i);
+    }
+
+    private DockItem ItemFor(CatalogApp app)
+    {
+        int existing = DockPinEditor.IndexOf(_cfg.items, app.DisplayName);
+        if (existing >= 0) return DockPinEditor.Copy(_cfg.items[existing]);
+        int retained = DockPinEditor.IndexOf(_cfg.libraryItems, app.DisplayName);
+        if (retained >= 0) return DockPinEditor.Copy(_cfg.libraryItems[retained]);
+        return AppCatalog.ToDockItem(app);
+    }
+
+    internal void AddCatalogApp(CatalogApp app, int index)
+    {
+        if (app == null) return;
+        Mutate(delegate
+        {
+            DockItem item = ItemFor(app);
+            if (item == null) return null;
+            DockItem displaced = DockPinEditor.Place(_cfg, item, index);
+            ForgetRetained(item.name);
+            _newApps.Remove(item.name);
+            return PlacementMessage(item.name, displaced);
+        });
+    }
+
+    internal void DropFromActualDock(SettingsDrag drag, int index)
+    {
+        int visible = VisibleCount();
+        if (index < 0 || index > visible) index = visible;
+        // Dropping onto another visible tile on the actual dock moves to that tile's position.
+        if (drag != null && drag.FromDock && drag.Item != null)
+        {
+            int from = DockPinEditor.IndexOf(_cfg.items, drag.Item.name);
+            if (from >= 0 && index < visible && from < index)
+                index++;
+        }
+        DropApp(drag, index);
+    }
+
+    private void DropApp(SettingsDrag d, int index)
+    {
+        if (d == null || d.Item == null) return;
+        if (!d.FromDock && d.App != null)
+        {
+            AddCatalogApp(d.App, index);
+            return;
+        }
+        Mutate(delegate
+        {
+            DockItem displaced = DockPinEditor.Place(_cfg, DockPinEditor.Copy(d.Item), index);
+            return d.FromDock ? "Rearranged " + d.Item.name : PlacementMessage(d.Item.name, displaced);
+        });
+    }
+
+    internal void AddFiles(string[] files, int index)
+    {
+        if (files == null) return;
+        Mutate(delegate
+        {
+            int added = 0;
+            string last = null;
+            var displacedNames = new List<string>();
+            foreach (string file in files)
+            {
+                DockItem item = AppCatalog.TryCreateCustomItem(file);
+                if (item == null) continue;
+                int existing = DockPinEditor.IndexOf(_cfg.items, item.name);
+                if (existing >= 0 && existing < VisibleCount()) continue;
+                if (existing >= 0) item = DockPinEditor.Copy(_cfg.items[existing]);
+                int at = Math.Min(index + added, VisibleCount());
+                DockItem displaced = DockPinEditor.Place(_cfg, item, at);
+                ForgetRetained(item.name);
+                if (displaced != null) displacedNames.Add(displaced.name);
+                last = item.name;
+                added++;
+            }
+            if (added == 0)
+            {
+                Notify("Choose an .exe or .lnk app that is not already on your dock");
+                return null;
+            }
+            string msg = added == 1 ? last + " added to your dock" : added + " apps added to your dock";
+            if (displacedNames.Count > 0)
+                msg += "  ·  " + string.Join(", ", displacedNames.ToArray()) + " moved to overflow";
+            return msg;
+        });
+    }
+
+    internal void AddCatalogPins(IList<CatalogApp> apps)
+    {
+        if (apps == null || apps.Count == 0) return;
+        Mutate(delegate
+        {
+            int added = 0;
+            int displacedCount = 0;
+            foreach (CatalogApp app in apps)
+            {
+                if (app == null) continue;
+                int existing = DockPinEditor.IndexOf(_cfg.items, app.DisplayName);
+                if (existing >= 0) continue;
+                DockItem item = ItemFor(app);
+                if (item == null) continue;
+                // Multiple selections fill free slots first; additional apps remain in overflow.
+                if (VisibleCount() < DockPinEditor.Capacity(_cfg))
+                    DockPinEditor.Place(_cfg, item, VisibleCount());
+                else
+                {
+                    _cfg.items.Add(item);
+                    displacedCount++;
+                }
+                ForgetRetained(item.name);
+                added++;
+            }
+            if (added == 0) return null;
+            return added + (added == 1 ? " app added" : " apps added") +
+                (displacedCount > 0 ? "  ·  " + displacedCount + " in overflow" : "");
+        });
+    }
+
+    internal void RemoveApp(string name)
+    {
+        Mutate(delegate
+        {
+            int idx = DockPinEditor.IndexOf(_cfg.items, name);
+            if (idx < 0) return null;
+            DockItem removed = _cfg.items[idx];
+            _cfg.items.RemoveAt(idx);
+            CatalogApp known = AppCatalog.FindByName(AppCatalog.ScanCached(), name);
+            if (known == null || (!known.Installed && !AppCatalog.IsExternal(known)))
+            {
+                if (_cfg.libraryItems == null) _cfg.libraryItems = new List<DockItem>();
+                if (DockPinEditor.IndexOf(_cfg.libraryItems, name) < 0)
+                    _cfg.libraryItems.Add(DockPinEditor.Copy(removed));
+            }
+            return name + " removed from your dock";
+        });
+    }
+
+    private void MoveApp(string name, int delta)
+    {
+        Mutate(delegate
+        {
+            int from = DockPinEditor.IndexOf(_cfg.items, name);
+            int to = from + delta;
+            if (from < 0 || to < 0 || to >= VisibleCount()) return null;
+            DockPinEditor.Move(_cfg, from, to);
+            return "Rearranged " + name;
+        });
+    }
+
+    private ContextMenuStrip NewMenu()
+    {
+        if (_context != null) { _context.Close(); _context.Dispose(); }
+        _context = SettingsUi.Menu();
+        _context.Font = SettingsUi.Font(this, 10f, false);
+        return _context;
+    }
+
+    private void ShowDockContext(DockItem item, Point p)
+    {
+        ContextMenuStrip m = NewMenu();
+        string name = item.name;
+        int idx = DockPinEditor.IndexOf(_cfg.items, name);
+        SettingsUi.MenuItem(m, "Move left", delegate { MoveApp(name, -1); }).Enabled = idx > 0;
+        SettingsUi.MenuItem(m, "Move right", delegate { MoveApp(name, 1); }).Enabled = idx >= 0 && idx < VisibleCount() - 1;
+        m.Items.Add(new ToolStripSeparator());
+        SettingsUi.MenuItem(m, "Remove from dock", delegate { RemoveApp(name); });
+        m.Show(_dock, p);
+    }
+
+    private void ShowLibraryContext(AppGridItem item, Point p)
+    {
+        if (item == null || item.App == null) return;
+        ContextMenuStrip m = NewMenu();
+        SettingsUi.MenuItem(m, "Open", delegate { Launch(item); });
+        SettingsUi.MenuItem(m, "Add to dock", delegate { AddCatalogApp(item.App, VisibleCount()); });
+        if (item.Pinned)
+            SettingsUi.MenuItem(m, "Remove from overflow", delegate { RemoveApp(item.App.DisplayName); });
+        m.Show(_grid, p);
     }
 
     private void Launch(AppGridItem item)
@@ -505,24 +684,120 @@ public sealed class AppsBrowsePanel : Panel
         catch { }
     }
 
-    private void TogglePin(AppGridItem item)
+    private void StartWatching()
     {
-        if (item == null || item.App == null || item.IsSection || _cfg == null) return;
-        AppCatalog.TogglePin(_cfg, item.App, _configPath);
-        if (_host != null)
-            _host.RefreshPins();
-        if (PinsChanged != null)
-            PinsChanged(this, EventArgs.Empty);
-        ReloadGrid();
+        if (_watchersStarted) return;
+        _watchersStarted = true;
+        string[] roots = new string[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Windows\Start Menu\Programs")
+        };
+        foreach (string root in roots)
+        {
+            try
+            {
+                if (!Directory.Exists(root)) continue;
+                var w = new FileSystemWatcher(root);
+                w.IncludeSubdirectories = true;
+                w.NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite;
+                w.Created += delegate { QueueRefresh(); };
+                w.Deleted += delegate { QueueRefresh(); };
+                w.Changed += delegate { QueueRefresh(); };
+                w.Renamed += delegate { QueueRefresh(); };
+                w.EnableRaisingEvents = true;
+                _watchers.Add(w);
+            }
+            catch { }
+        }
+    }
+
+    private void QueueRefresh()
+    {
+        try
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(new Action(delegate
+            {
+                if (IsDisposed) return;
+                _watchTimer.Stop();
+                _watchTimer.Start();
+            }));
+        }
+        catch { }
+    }
+
+    internal void RefreshCatalog()
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        if (_scanning) { _rescanPending = true; return; }
+        _scanning = true;
+        _refresh.Enabled = false;
+        _refresh.Text = "Scanning…";
+        var thread = new Thread(delegate()
+        {
+            List<CatalogApp> result = null;
+            try { result = AppCatalog.Scan(); }
+            catch { }
+            try
+            {
+                BeginInvoke(new Action(delegate { FinishScan(result); }));
+            }
+            catch { }
+        });
+        thread.IsBackground = true;
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
+
+    private void FinishScan(List<CatalogApp> result)
+    {
+        if (IsDisposed) return;
+        if (SettingsDrag.Current != null)
+        {
+            _scanning = false;
+            _rescanPending = false;
+            _watchTimer.Stop();
+            _watchTimer.Start();
+            _refresh.Enabled = true;
+            _refresh.Text = "Refresh";
+            return;
+        }
+        if (result != null)
+        {
+            List<CatalogApp> previous = AppCatalog.PeekScanCache();
+            var old = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (previous != null)
+            foreach (CatalogApp a in previous)
+                if (a != null && a.Installed && a.DisplayName != null) old.Add(a.DisplayName);
+            if (previous != null)
+            foreach (CatalogApp a in result)
+                if (a != null && a.Installed && a.DisplayName != null && !old.Contains(a.DisplayName))
+                    _newApps.Add(a.DisplayName);
+            AppCatalog.ReplaceScanCache(result);
+            ReloadGrid(true);
+        }
+        _scanning = false;
+        _refresh.Enabled = true;
+        _refresh.Text = "Refresh";
+        if (_rescanPending)
+        {
+            _rescanPending = false;
+            RefreshCatalog();
+        }
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && _tabTimer != null)
+        if (disposing)
         {
-            _tabTimer.Stop();
-            _tabTimer.Dispose();
-            _tabTimer = null;
+            foreach (FileSystemWatcher w in _watchers)
+            {
+                try { w.Dispose(); } catch { }
+            }
+            _watchers.Clear();
+            if (_watchTimer != null) _watchTimer.Dispose();
+            if (_context != null) { _context.Dispose(); _context = null; }
         }
         base.Dispose(disposing);
     }

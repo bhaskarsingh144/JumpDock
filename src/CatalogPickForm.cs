@@ -37,9 +37,10 @@ public sealed class CatalogPickForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.None;
-        BackColor = Color.FromArgb(255, 28, 30, 34);
-        ForeColor = Color.FromArgb(255, 236, 238, 242);
-        Font = DialogUi.UiFont(9.5f, FontStyle.Regular);
+        BackColor = SettingsUi.Bg;
+        ForeColor = SettingsUi.Text;
+        Font = DialogUi.UiFont(10.5f, FontStyle.Regular);
+        TopMost = true;
 
         _ok = DialogUi.PrimaryButton("Add");
         _cancel = DialogUi.SecondaryButton("Cancel");
@@ -50,7 +51,7 @@ public sealed class CatalogPickForm : Form
         _search = new TextBox
         {
             BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(255, 40, 44, 50),
+            BackColor = SettingsUi.Surface,
             ForeColor = ForeColor,
             Font = Font
         };
@@ -58,11 +59,25 @@ public sealed class CatalogPickForm : Form
 
         _list = new ListBox
         {
-            BackColor = Color.FromArgb(255, 40, 44, 50),
+            BackColor = SettingsUi.Surface,
             ForeColor = ForeColor,
             Font = Font,
+            BorderStyle = BorderStyle.None,
+            DrawMode = DrawMode.OwnerDrawFixed,
+            ItemHeight = 32,
             SelectionMode = SelectionMode.MultiExtended,
             IntegralHeight = false
+        };
+        _list.DrawItem += delegate(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0) return;
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            Color bg = selected ? SettingsUi.Mix(SettingsUi.Raised, SettingsUi.Accent, .25f) : SettingsUi.Surface;
+            using (var b = new SolidBrush(bg)) e.Graphics.FillRectangle(b, e.Bounds);
+            Rectangle r = e.Bounds;
+            r.Inflate(-DialogUi.Px(this, 10), 0);
+            SettingsUi.Label(e.Graphics, _list.Items[e.Index].ToString(), SettingsUi.Font(this, 10.5f, false),
+                r, SettingsUi.Text, false);
         };
         _list.DoubleClick += delegate { DoOk(); };
 
@@ -85,8 +100,9 @@ public sealed class CatalogPickForm : Form
     private void Relayout()
     {
         DialogUi.SizeFooter(this, _footer, _ok, _cancel);
-        ClientSize = DialogUi.FitClient(this, 420, 460, 0.42, 0.55);
+        ClientSize = DialogUi.FitClient(this, 560, 560, 0.70, 0.75);
         MinimumSize = Size;
+        _list.ItemHeight = DialogUi.Px(this, 36);
         int pad = DialogUi.Px(this, 16);
         int searchH = DialogUi.Px(this, 26);
         _search.SetBounds(pad, pad, Math.Max(40, ClientSize.Width - pad * 2), searchH);

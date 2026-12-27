@@ -119,5 +119,18 @@ Run-Suite "DiscoveryFilterTests" @(
     (Join-Path $testsDir "DiscoveryFilterTests.cs")
 ) "DiscoveryFilterTests.exe" $refs
 
+Run-Suite "DockPinEditorTests" @(
+    (Join-Path $srcDir "DockPinEditor.cs"),
+    (Join-Path $srcDir "JumpLists.cs"),
+    (Join-Path $srcDir "JumpListStore.cs"),
+    (Join-Path $srcDir "JumpPaths.cs"),
+    (Join-Path $srcDir "ChromeAppUrl.cs"),
+    (Join-Path $srcDir "JumpLaunch.cs"),
+    (Join-Path $srcDir "JumpProviders.cs"),
+    (Join-Path $srcDir "DockExt.cs"),
+    (Join-Path $srcDir "DockAccent.cs"),
+    (Join-Path $testsDir "DockPinEditorTests.cs")
+) "DockPinEditorTests.exe" $refs
+
 Write-Host "All test suites passed." -ForegroundColor Green
 exit 0
