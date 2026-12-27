@@ -1,5 +1,8 @@
-﻿// JumpDock — Windows destination harvest: maps dock tiles to Automatic/Custom
-// Destinations entries and merges them into the jump list store.
+﻿// JumpDock — Windows destination harvest: maps dock tiles to their
+// .automaticDestinations-ms / .customDestinations-ms files via AppID
+// resolution (WindowsAppId) and merges entries into the jump list store.
+// Content matching remains as a fallback for apps whose AppID cannot be
+// resolved from the dock shortcut.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -13,10 +16,10 @@ public static class WindowsJumpList
 
     /// <summary>
     /// Refresh jump data on load: app-history collectors replace their recents,
-    /// then every dock tile harvests its Windows destinations in one pass
-    /// (additive — empty harvest never wipes persisted pins/recents). Works for
-    /// any pinned app, not just known WindowsDest tiles, so JumpDock mirrors
-    /// what the app's own taskbar jump list shows.
+    /// then every dock tile harvests its Windows destinations (additive — empty
+    /// harvest never wipes persisted pins/recents). AppID-resolved files are
+    /// authoritative: every entry in them belongs to the tile. Tiles without a
+    /// resolved AppID fall back to content matching across all files.
     /// </summary>
     public static void Sync(JumpListStore store, List<DockItem> dockItems, DockConfig cfg)
     {
@@ -24,44 +27,124 @@ public static class WindowsJumpList
             return;
         try { AppRecents.Sync(store, cfg); }
         catch { }
-        var names = new List<string>();
+
+        var items = new List<DockItem>();
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var it in dockItems)
         {
             if (it == null || string.IsNullOrEmpty(it.name))
                 continue;
             if (seenNames.Add(it.name))
-                names.Add(it.name);
+                items.Add(it);
         }
-        if (names.Count == 0)
+        if (items.Count == 0)
             return;
+
         List<WindowsDestinations.DestinationFile> files = null;
         try { files = WindowsDestinations.LoadAll(); }
         catch { }
-        if (files == null || files.Count == 0)
-            return;
-        Dictionary<string, List<JumpItem>> buckets = null;
-        try { buckets = CollectForAll(names, files); }
-        catch { }
-        if (buckets == null)
-            return;
+        if (files == null)
+            files = new List<WindowsDestinations.DestinationFile>();
+
+        var buckets = new Dictionary<string, List<JumpItem>>(StringComparer.OrdinalIgnoreCase);
+        var fallbackNames = new List<string>();
+        foreach (var it in items)
+        {
+            List<JumpItem> owned = null;
+            try { owned = CollectOwned(it, files); }
+            catch { owned = null; }
+            if (owned != null && owned.Count > 0)
+            {
+                buckets[it.name] = owned;
+            }
+            else
+            {
+                fallbackNames.Add(it.name);
+            }
+        }
+
+        // Content-match fallback for tiles whose AppID did not resolve (or whose
+        // destination files are empty) — keeps prior behavior for odd cases.
+        if (fallbackNames.Count > 0)
+        {
+            Dictionary<string, List<JumpItem>> generic = null;
+            try { generic = CollectForAll(fallbackNames, files); }
+            catch { }
+            if (generic != null)
+            {
+                foreach (var kv in generic)
+                {
+                    List<JumpItem> bucket;
+                    if (!buckets.TryGetValue(kv.Key, out bucket))
+                    {
+                        bucket = new List<JumpItem>();
+                        buckets[kv.Key] = bucket;
+                    }
+                    MergeInto(bucket, kv.Value);
+                }
+            }
+        }
+
         foreach (var kv in buckets)
         {
             try
             {
                 if (kv.Value == null || kv.Value.Count == 0)
                     continue;
-                store.MergeRecent(kv.Key, kv.Value);
-                store.TrimRecent(kv.Key, 40);
+                // Mirror the Windows jump list: replace (not merge) so items
+                // Windows dropped disappear and MRU order is preserved.
+                // ReplaceRecents no-ops on empty, so failed harvests are safe.
+                store.ReplaceRecents(kv.Key, kv.Value);
             }
             catch { }
         }
     }
 
+    /// <summary>Items harvested from the tile's AppID-owned destination files.</summary>
+    private static List<JumpItem> CollectOwned(DockItem item,
+        List<WindowsDestinations.DestinationFile> files)
+    {
+        // Chrome-app tiles launch through a wrapper lnk that resolves to the
+        // host browser exe — harvesting would pull the browser's whole jump
+        // list. Their items come from hub pins / app recents instead.
+        if (JumpLaunch.InferKind(item.name, item.lnk) == DockKind.ChromeApp)
+            return null;
+        var info = WindowsAppId.Resolve(item);
+        if (info == null || info.AppIds == null || info.AppIds.Count == 0)
+            return null;
+        var owned = WindowsAppId.OwnedFiles(info, files);
+        if (owned.Count == 0)
+            return null;
+        var app = new WindowsDestinations.AppIdentity { Name = item.name, Exe = info.Exe };
+        var list = WindowsDestinations.ConvertOwned(app, owned);
+        return list != null ? list.recent : null;
+    }
+
     /// <summary>
-    /// Collect Windows destination items for one dock tile (Cursor, Edge, etc.).
-    /// Does not mutate the store. Empty list on failure — callers must not wipe.
+    /// Collect Windows destination items for one dock tile. Prefers AppID-owned
+    /// files; merges content-matched harvest for robustness. Does not mutate the
+    /// store. Empty list on failure — callers must not wipe.
     /// </summary>
+    public static List<JumpItem> CollectFor(DockItem item)
+    {
+        if (item == null || string.IsNullOrEmpty(item.name))
+            return new List<JumpItem>();
+        var files = WindowsDestinations.LoadAll();
+        var result = new List<JumpItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<JumpItem> owned = null;
+        try { owned = CollectOwned(item, files); }
+        catch { owned = null; }
+        if (owned != null)
+            MergeInto(result, owned, seen);
+        // Content-match supplement: catches entries in files we could not
+        // attribute by AppID (e.g. apps recording under a second identity).
+        var generic = CollectFor(item.name, files);
+        MergeInto(result, generic, seen);
+        return result;
+    }
+
+    /// <summary>Name-only collect (no dock shortcut): content-match fallback.</summary>
     public static List<JumpItem> CollectFor(string dockName)
     {
         if (string.IsNullOrEmpty(dockName))
@@ -79,6 +162,30 @@ public static class WindowsJumpList
         if (all != null && all.TryGetValue(dockName, out items) && items != null)
             return items;
         return new List<JumpItem>();
+    }
+
+    private static void MergeInto(List<JumpItem> dst, List<JumpItem> src)
+    {
+        MergeInto(dst, src, null);
+    }
+
+    private static void MergeInto(List<JumpItem> dst, List<JumpItem> src, HashSet<string> seen)
+    {
+        if (dst == null || src == null)
+            return;
+        if (seen == null)
+            seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var it in src)
+        {
+            if (it == null || string.IsNullOrEmpty(it.target))
+                continue;
+            string key = it.target.Trim() + "\n" + (it.args ?? "");
+            if (!seen.Add(key))
+                continue;
+            dst.Add(it);
+            if (dst.Count >= 120)
+                break;
+        }
     }
 
     /// <summary>

@@ -202,7 +202,32 @@ public static class JumpLaunch
         if (string.Equals(item.kind, "url", StringComparison.OrdinalIgnoreCase) ||
             target.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             return OpenUrl(kind, name, lnk, icon, target);
+        if (string.Equals(item.kind, "app", StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrEmpty(item.args) &&
+             target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(target)))
+            return OpenAppItem(target, item.args);
         return OpenPath(kind, lnk, target);
+    }
+
+    /// <summary>Launch an exe-based jump item (custom-destination task) with its arguments.</summary>
+    private static bool OpenAppItem(string exe, string args)
+    {
+        if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            return false;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = args ?? "",
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool OpenWithExeArg(string lnk, string arg)

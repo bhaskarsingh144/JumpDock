@@ -71,7 +71,17 @@ public sealed class JumpMenuForm : Form
 
         _list = new JumpListView(_store, _name, _metrics) { Dock = DockStyle.Fill, BackColor = Bg };
         _list.OpenItem += delegate(object s, JumpItemEventArgs e) { OpenItem(e.Item); };
-        _list.Changed += delegate { Relayout(); };
+        _list.Changed += delegate
+        {
+            Relayout();
+            // Reflect pin/unpin changes into the app's Windows jump list.
+            try
+            {
+                WindowsJumpWriter.PushPinsAsync(
+                    new DockItem { name = _name, lnk = _lnk }, _store);
+            }
+            catch { }
+        };
 
         inner.Controls.Add(_list);
         inner.Controls.Add(_actions);
