@@ -177,7 +177,11 @@ public static class WindowsAppId
         var result = new List<WindowsDestinations.DestinationFile>();
         if (info == null || info.AppIds == null || info.AppIds.Count == 0 || files == null)
             return result;
-        var wanted = new HashSet<string>(info.AppIds, StringComparer.OrdinalIgnoreCase);
+        // Windows writes the AppID hash without zero-padding, so a computed
+        // "06dc…" stem appears on disk as "6dc…". Compare normalized stems.
+        var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in info.AppIds)
+            wanted.Add(NormalizeStem(id));
         foreach (var f in files)
         {
             if (f == null || string.IsNullOrEmpty(f.Name))
@@ -191,10 +195,21 @@ public static class WindowsAppId
                     break;
                 }
             }
-            if (wanted.Contains(stem))
+            if (wanted.Contains(NormalizeStem(stem)))
                 result.Add(f);
         }
         return result;
+    }
+
+    /// <summary>Strip the zero-padding Windows omits from destination file names.</summary>
+    public static string NormalizeStem(string s)
+    {
+        if (string.IsNullOrEmpty(s))
+            return "";
+        int i = 0;
+        while (i < s.Length - 1 && s[i] == '0')
+            i++;
+        return s.Substring(i);
     }
 
     /// <summary>CRC-64 AppID for an identity string (public for tests/tools).</summary>

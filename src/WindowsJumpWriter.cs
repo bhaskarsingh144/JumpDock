@@ -141,9 +141,16 @@ public static class WindowsJumpWriter
         for (int i = 0; i < info.Identities.Count && i < info.AppIds.Count; i++)
         {
             string s = info.AppIds[i];
+            // Windows omits leading zeros in destination file names.
+            string unpadded = WindowsAppId.NormalizeStem(s);
             long score = 0;
             score += FileScore(Path.Combine(root, "AutomaticDestinations", s + ".automaticDestinations-ms"));
             score += FileScore(Path.Combine(root, "CustomDestinations", s + ".customDestinations-ms"));
+            if (unpadded != s)
+            {
+                score += FileScore(Path.Combine(root, "AutomaticDestinations", unpadded + ".automaticDestinations-ms"));
+                score += FileScore(Path.Combine(root, "CustomDestinations", unpadded + ".customDestinations-ms"));
+            }
             if (score > bestScore)
             {
                 bestScore = score;

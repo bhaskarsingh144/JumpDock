@@ -601,10 +601,14 @@ public static class WindowsDestinations
         var result = new List<DestinationEntry>();
         if (string.IsNullOrEmpty(appIdStem))
             return result;
-        string path = Path.Combine(
+        string dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            @"Microsoft\Windows\Recent\CustomDestinations",
-            appIdStem + ".customDestinations-ms");
+            @"Microsoft\Windows\Recent\CustomDestinations");
+        // Windows omits leading zeros in the AppID filename stem.
+        string unpadded = WindowsAppId.NormalizeStem(appIdStem);
+        string path = Path.Combine(dir, appIdStem + ".customDestinations-ms");
+        if (!File.Exists(path) && unpadded != appIdStem)
+            path = Path.Combine(dir, unpadded + ".customDestinations-ms");
         byte[] buf;
         try { buf = File.ReadAllBytes(path); }
         catch { return result; }
