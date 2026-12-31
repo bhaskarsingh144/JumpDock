@@ -149,6 +149,13 @@ internal static class DisplayScaleTests
         ExpectTrue(!DisplayScale.IsDesktopFhd(laptop), "15.6in FHD is not desktop");
         float fitLap = DisplayScale.ComputeFit(laptop);
         ExpectTrue(fitLap >= 0.76f, "15.6in FHD Fit floor ≥ 0.76, got " + fitLap.ToString("0.00"));
+
+        DisplayScale.Active = DisplayScale.FromPhysical(2560, 1600, 168f, 16.0f, true);
+        ExpectFloat(1f, DisplayScale.ChromeFit, 0.001f, "16in 2.5K laptop ChromeFit stays 1");
+        int settingsW = DisplayScale.Px(1180, 168f, DisplayScale.ChromeFit);
+        ExpectTrue(settingsW >= 2000, "16in 2.5K @175% Settings width follows DPI, got " + settingsW);
+        DisplayScale.Active = fhd100;
+        ExpectTrue(DisplayScale.ChromeFit < 0.71f, "24in FHD ChromeFit follows dock Fit");
     }
 
     private static void ExpectFitRange(DisplayProfile p, float min, float max, string name)

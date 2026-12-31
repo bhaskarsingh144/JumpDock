@@ -108,7 +108,7 @@ public sealed class DockSettingsForm : Form
         _header.MouseDown += DragWindow;
         _nav.MouseDown += DragWindow;
 
-        _close = new SettingsButton("") { Glyph = "close", Quiet = true };
+        _close = new SettingsButton("") { Glyph = "close" };
         _close.AccessibleName = "Close settings";
         _close.Click += delegate { Finish(); };
         _header.Controls.Add(_close);
@@ -496,7 +496,10 @@ public sealed class DockSettingsForm : Form
     {
         base.WndProc(ref m);
         if (m.Msg == 0x02E0 && IsHandleCreated && !IsDisposed)
+        {
+            _sized = false;
             BeginInvoke(new Action(Relayout));
+        }
     }
 
     private Rectangle TargetWork()
@@ -594,7 +597,7 @@ public sealed class DockSettingsForm : Form
             _content.SetBounds(navW, headerH, Math.Max(40, ClientSize.Width - navW),
                 Math.Max(40, ClientSize.Height - headerH - footH));
 
-            _close.SetBounds(_header.Width - P(20) - P(40), P(18), P(40), P(40));
+            _close.SetBounds(_header.Width - P(12) - P(60), P(8), P(60), P(60));
             for (int i = 0; i < 4; i++)
             {
                 _navButtons[i].SetBounds(P(12), P(80) + i * P(50), navW - P(24), P(42));

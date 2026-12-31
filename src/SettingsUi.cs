@@ -69,14 +69,13 @@ internal static class SettingsUi
     public static Font Font(Control c, float pt, bool bold)
     {
         int dpi = Dpi(c);
-        float fit = DisplayScale.Active.Fit > 0.5f ? DisplayScale.Active.Fit : 1f;
-        float text = DisplayScale.Active.TextFit > 0.5f ? DisplayScale.Active.TextFit : 1f;
-        string key = dpi.ToString() + "|" + fit.ToString("0.00") + "|" + text.ToString("0.00") + "|"
+        float fit = DisplayScale.ChromeFit;
+        string key = dpi.ToString() + "|" + fit.ToString("0.00") + "|"
             + pt.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + bold;
         Font f;
         if (!Fonts.TryGetValue(key, out f))
         {
-            f = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", pt * dpi / 72f * fit * text, FontStyle.Regular, GraphicsUnit.Pixel);
+            f = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", pt * dpi / 72f * fit, FontStyle.Regular, GraphicsUnit.Pixel);
             Fonts[key] = f;
         }
         return f;
@@ -309,7 +308,9 @@ internal sealed class SettingsButton : Button
         Color border = Focused && ShowFocusCues ? SettingsUi.Accent : Color.Empty;
         SettingsUi.Box(g, r, fill, border, SettingsUi.Px(this, 8));
 
-        int gs = SettingsUi.Px(this, 18);
+        int gs = SettingsUi.Px(this, Glyph == "close" ? 32 : 18);
+        if (Glyph == "close")
+            gs = Math.Max(gs, Math.Min(Width, Height) / 2);
         if (!string.IsNullOrEmpty(Glyph))
         {
             int gx = LeftAlign ? SettingsUi.Px(this, 12) : (Width - gs) / 2;

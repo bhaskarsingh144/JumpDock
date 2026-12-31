@@ -339,9 +339,7 @@ public sealed class MenuMetrics
 
     private static float FontFit()
     {
-        float fit = DisplayScale.Active.Fit > 0.5f ? DisplayScale.Active.Fit : 1f;
-        float text = DisplayScale.Active.TextFit > 0.5f ? DisplayScale.Active.TextFit : 1f;
-        return fit * text;
+        return DisplayScale.ChromeFit;
     }
 
     public Font MakeHeaderFont()

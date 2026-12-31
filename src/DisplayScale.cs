@@ -120,19 +120,59 @@ internal static class DisplayScale
         return px < 1 ? 1 : px;
     }
 
-    public static int DipPx(Control c, int dip)
+    /// <summary>
+    /// WinForms DeviceDpi stays 96 on this PerMonitorV2 process even when the
+    /// monitor is 150–200%. Menus must follow GetDpiForWindow, same as pre-polish.
+    /// </summary>
+    public static float DpiFor(Control c)
     {
-        float dpi = 96f;
         try
         {
-            if (c != null && c.IsHandleCreated)
-                dpi = c.DeviceDpi;
+            Control p = c;
+            while (p != null)
+            {
+                if (p.IsHandleCreated)
+                {
+                    uint d = GetDpiForWindow(p.Handle);
+                    if (d >= 96)
+                        return d;
+                    break;
+                }
+                p = p.Parent;
+            }
         }
         catch { }
-        if (dpi < 96f)
-            dpi = 96f;
-        float fit = Active.Fit > 0.5f ? Active.Fit : 1f;
-        return Px(dip, dpi, fit);
+        try
+        {
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                return Math.Max(96f, g.DpiX);
+        }
+        catch { }
+        if (Active.Dpi >= 96f)
+            return Active.Dpi;
+        return 96f;
+    }
+
+    public static int DipPx(Control c, int dip)
+    {
+        return Px(dip, DpiFor(c), ChromeFit);
+    }
+
+    /// <summary>
+    /// Settings, All apps, and jump menus used DPI-only sizing before the 24" dock shrink.
+    /// Keep that on laptop panels. Follow dock Fit only on desktop FHD so those menus
+    /// do not stay oversized next to a smaller 24" dock.
+    /// </summary>
+    public static float ChromeFit
+    {
+        get
+        {
+            if (Active.Fit < 0.5f)
+                return 1f;
+            if (IsDesktopFhd(Active))
+                return Active.Fit;
+            return 1f;
+        }
     }
 
     public static float ComputeFit(DisplayProfile p)
@@ -433,6 +473,9 @@ internal static class DisplayScale
 
     [DllImport("gdi32.dll")]
     private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetDC(IntPtr hWnd);
