@@ -114,16 +114,7 @@ public sealed class JumpMenuForm : Form
 
     internal int Dip(int px)
     {
-        int dpi = 96;
-        try
-        {
-            if (IsHandleCreated)
-                dpi = DeviceDpi;
-        }
-        catch { }
-        if (dpi < 96)
-            dpi = 96;
-        return (int)Math.Round(px * dpi / 96.0);
+        return DisplayScale.DipPx(this, px);
     }
 
     protected override void OnShown(EventArgs e)
@@ -320,15 +311,7 @@ internal sealed class JumpActionBar : Control
 
     private int Dip(int px)
     {
-        int dpi = 96;
-        try
-        {
-            if (IsHandleCreated)
-                dpi = DeviceDpi;
-        }
-        catch { }
-        if (dpi < 96) dpi = 96;
-        return (int)Math.Round(px * dpi / 96.0);
+        return DisplayScale.DipPx(this, px);
     }
 
     private Rectangle Btn(int index)
@@ -530,16 +513,7 @@ internal sealed class JumpListView : Control
 
     private int Dip(int px)
     {
-        int dpi = 96;
-        try
-        {
-            if (IsHandleCreated)
-                dpi = DeviceDpi;
-        }
-        catch { }
-        if (dpi < 96)
-            dpi = 96;
-        return (int)Math.Round(px * dpi / 96.0);
+        return DisplayScale.DipPx(this, px);
     }
 
     private void MeasurePin()

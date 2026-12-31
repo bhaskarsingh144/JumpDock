@@ -49,7 +49,8 @@ $refs = @(
     "/reference:$fw\System.Windows.Forms.dll",
     "/reference:$fw\System.Drawing.dll",
     "/reference:System.dll",
-    "/reference:System.Core.dll"
+    "/reference:System.Core.dll",
+    "/reference:System.Management.dll"
 )
 
 Run-Suite "JumpListsTests" @(
@@ -81,6 +82,7 @@ $refreshSrc = @(
     (Join-Path $srcDir "JumpProviders.cs"),
     (Join-Path $srcDir "DockExt.cs"),
     (Join-Path $srcDir "DockAccent.cs"),
+    (Join-Path $srcDir "DisplayScale.cs"),
     (Join-Path $testsDir "JumpListRefreshTests.cs")
 )
 Run-Suite "JumpListRefreshTests" $refreshSrc "JumpListRefreshTests.exe" $refs
@@ -118,6 +120,7 @@ Run-Suite "DiscoveryFilterTests" @(
     (Join-Path $srcDir "JumpProviders.cs"),
     (Join-Path $srcDir "DockExt.cs"),
     (Join-Path $srcDir "DockAccent.cs"),
+    (Join-Path $srcDir "DisplayScale.cs"),
     (Join-Path $testsDir "DiscoveryFilterTests.cs")
 ) "DiscoveryFilterTests.exe" $refs
 
@@ -131,6 +134,7 @@ Run-Suite "DockPinEditorTests" @(
     (Join-Path $srcDir "JumpProviders.cs"),
     (Join-Path $srcDir "DockExt.cs"),
     (Join-Path $srcDir "DockAccent.cs"),
+    (Join-Path $srcDir "DisplayScale.cs"),
     (Join-Path $testsDir "DockPinEditorTests.cs")
 ) "DockPinEditorTests.exe" $refs
 

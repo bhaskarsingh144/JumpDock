@@ -18,6 +18,7 @@ internal static class DisplayScaleTests
         WorkMonitor4K();
         PxHelpers();
         ShellChromeStrips();
+        DesktopFhd24();
 
         Console.WriteLine();
         Console.WriteLine("DisplayScale tests: {0} passed, {1} failed", _passed, _failed);
@@ -115,13 +116,39 @@ internal static class DisplayScaleTests
 
     private static void ShellChromeStrips()
     {
-        // HoverStrip 24 / PastEdge 32 / CoverSlop 8 design units must grow with DPI×Fit
-        int hover96 = DisplayScale.Px(24, 96f, 1f);
-        int hover192 = DisplayScale.Px(24, 192f, 0.78f);
-        ExpectTrue(hover96 == 24, "HoverStrip @96 == 24");
+        // HoverStrip 8 / PastEdge 32 / CoverSlop 8 design units must grow with DPI×Fit
+        int hover96 = DisplayScale.Px(8, 96f, 1f);
+        int hover192 = DisplayScale.Px(8, 192f, 0.78f);
+        ExpectTrue(hover96 == 8, "HoverStrip @96 == 8");
         ExpectTrue(hover192 > hover96, "HoverStrip grows at 200% even with Fit under 1");
         ExpectTrue(DisplayScale.Px(32, 192f, 0.78f) > 32, "PastEdge grows at 200%");
         ExpectTrue(DisplayScale.Px(8, 144f, 1f) == 12, "CoverSlop @150% == 12");
+    }
+
+    private static void DesktopFhd24()
+    {
+        DisplayProfile fhd100 = DisplayScale.FromPhysical(1920, 1080, 96f, 24.0f, false);
+        ExpectTrue(DisplayScale.IsDesktopFhd(fhd100), "24in 1080p is desktop FHD");
+        ExpectFitRange(fhd100, 0.62f, 0.70f, "24in FHD @100% Fit");
+        int icon100 = DisplayScale.Px(96, 96f, DisplayScale.ComputeFit(fhd100));
+        ExpectTrue(icon100 >= 56 && icon100 <= 68,
+            "24in FHD @100% Px(96) in 56–68, got " + icon100);
+
+        DisplayProfile fhd125 = DisplayScale.FromPhysical(1920, 1080, 120f, 24.0f, false);
+        float fit125 = DisplayScale.ComputeFit(fhd125);
+        ExpectTrue(fit125 >= 0.62f && fit125 <= 0.70f,
+            "24in FHD @125% Fit in [0.62,0.70], got " + fit125.ToString("0.00"));
+
+        DisplayProfile fhd150 = DisplayScale.FromPhysical(1920, 1080, 144f, 24.0f, false);
+        float fit150 = DisplayScale.ComputeFit(fhd150);
+        ExpectTrue(fit150 >= 0.62f && fit150 <= 0.70f,
+            "24in FHD @150% Fit in [0.62,0.70], got " + fit150.ToString("0.00"));
+
+        // Laptop 15.6" 1080p must keep the compact-panel floor, not the 24" shrink.
+        DisplayProfile laptop = DisplayScale.FromPhysical(1920, 1080, 96f, 15.6f, false);
+        ExpectTrue(!DisplayScale.IsDesktopFhd(laptop), "15.6in FHD is not desktop");
+        float fitLap = DisplayScale.ComputeFit(laptop);
+        ExpectTrue(fitLap >= 0.76f, "15.6in FHD Fit floor ≥ 0.76, got " + fitLap.ToString("0.00"));
     }
 
     private static void ExpectFitRange(DisplayProfile p, float min, float max, string name)

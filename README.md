@@ -22,7 +22,7 @@ Pin Chrome, Cursor, VS Code, IntelliJ, Teams, and more. Right-click a tile for p
 ### Dock bar
 
 - Top-edge bar with large icons; size tracks Windows DPI × Fit (and width-fits on narrower screens)
-- **Settings hub** (More tile or bar menu): Apps browse with **Installed** / **External**, real categories, jump cues; plus Appearance / Dock / Chrome — same polished chrome, parked under the dock
+- **Settings hub** (**...** tile opens All apps; bar right-click still has Settings / Refresh dock / Restart / Exit): Apps browse with **Installed** / **External**, real categories, jump cues; plus Appearance / Dock / Chrome — same polished chrome, parked under the dock
 - Drag apps from **Installed** or **External** onto **Your dock** in Settings; drag within either dock view to rearrange. When the dock is full, the last app moves to **Overflow**. Drag a dock app back into the library to remove it, or use **Undo**.
 - Newly installed apps appear automatically while Settings is open; **Refresh** rescans the app library. Settings changes save automatically. Start Menu discovery keeps only real `.exe` shortcuts
 - Parks off-screen over maximized or full-screen windows; reveal on top-edge hover
@@ -98,13 +98,15 @@ Examples: [`samples/dock.example.json`](samples/dock.example.json).
 
 ---
 
-## Disabling auto-start
+## Auto-start
 
-On first run JumpDock can add a Startup shortcut. To turn that off, delete:
+Start with Windows is **off** until you enable it in Settings → Dock. To disable later, turn the toggle off or delete:
 
 ```text
 %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\JumpDock.lnk
 ```
+
+EDR / CrowdStrike allowlist notes: [docs/CROWDSTRIKE.md](docs/CROWDSTRIKE.md).
 
 ---
 
