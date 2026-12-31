@@ -31,7 +31,8 @@ $refs = @(
     "/reference:$fw\System.Drawing.dll",
     "/reference:$fw\System.Web.Extensions.dll",
     "/reference:System.dll",
-    "/reference:System.Core.dll"
+    "/reference:System.Core.dll",
+    "/reference:System.Management.dll"
 )
 
 $exePath = Join-Path $outputDir "JumpDock.exe"

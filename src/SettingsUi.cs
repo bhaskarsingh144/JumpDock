@@ -63,17 +63,20 @@ internal static class SettingsUi
 
     public static int Px(Control c, int dip)
     {
-        return (int)Math.Round(dip * Dpi(c) / 96.0);
+        return DisplayScale.DipPx(c, dip);
     }
 
     public static Font Font(Control c, float pt, bool bold)
     {
         int dpi = Dpi(c);
-        string key = dpi.ToString() + "|" + pt.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + bold;
+        float fit = DisplayScale.Active.Fit > 0.5f ? DisplayScale.Active.Fit : 1f;
+        float text = DisplayScale.Active.TextFit > 0.5f ? DisplayScale.Active.TextFit : 1f;
+        string key = dpi.ToString() + "|" + fit.ToString("0.00") + "|" + text.ToString("0.00") + "|"
+            + pt.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + bold;
         Font f;
         if (!Fonts.TryGetValue(key, out f))
         {
-            f = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", pt * dpi / 72f, FontStyle.Regular, GraphicsUnit.Pixel);
+            f = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", pt * dpi / 72f * fit * text, FontStyle.Regular, GraphicsUnit.Pixel);
             Fonts[key] = f;
         }
         return f;

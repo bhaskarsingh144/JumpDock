@@ -18,6 +18,7 @@ internal static class DockLayoutScaleTests
         WidthFitPressure();
         SettingsIconChoices();
         NoLegacyHeightShrink();
+        DesktopFhd24();
 
         Console.WriteLine();
         Console.WriteLine("DockLayoutScale tests: {0} passed, {1} failed", _passed, _failed);
@@ -97,6 +98,15 @@ internal static class DockLayoutScaleTests
         DockLayout s84 = DockLayout.For(84, 6, 10, 3840, 2160, fourK);
         DockLayout s96 = DockLayout.For(96, 6, 10, 3840, 2160, fourK);
         ExpectTrue(s72.Icon < s84.Icon && s84.Icon < s96.Icon, "design 72 < 84 < 96 at 4K@150%");
+    }
+
+    private static void DesktopFhd24()
+    {
+        DisplayProfile fhd = DisplayScale.FromPhysical(1920, 1080, 96f, 24.0f, false);
+        DockLayout lay = DockLayout.For(96, 6, 12, 1920, 1080, fhd);
+        ExpectTrue(lay.Icon == DisplayScale.Px(96, 96f, fhd.Fit), "24in FHD layout icon matches Px");
+        ExpectTrue(lay.Icon >= 56 && lay.Icon <= 70, "24in FHD dock icon ~56–70, got " + lay.Icon);
+        ExpectTrue(lay.WidthFor(12) <= 1920, "24in FHD bar width ≤ screen");
     }
 
     private static void NoLegacyHeightShrink()

@@ -1,13 +1,17 @@
 using System;
 using System.Drawing;
+using System.Management;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// Layout scale for the primary screen. Remeasured on start, DPI change, display change.
+// Layout scale for the screen under the dock. Remeasured on start, DPI change, display change.
 //
 // Model (PerMonitorV2), same idea as QuickView:
 //   Layout DIPs:  px = dip * (Dpi/96) * Fit
 // Fit follows logical height (physical * 96 / Dpi). Soft laptop/panel floors
 // avoid fighting Windows scale on 15–17" FHD / 2.8K panels.
+// Desktop FHD panels ≥22" (typical 24" 1080p offices) shrink more than the
+// laptop 0.88 curve so 96 DIP dock icons stay Windows-like in physical size.
 
 internal struct DisplayProfile
 {
@@ -21,15 +25,43 @@ internal struct DisplayProfile
     public float TextFit;
     public bool SixteenTen;
     public bool Ultrawide;
+    public bool HasHardwareDiagonal;
 }
 
 internal static class DisplayScale
 {
+    public static DisplayProfile Active;
+
     public static DisplayProfile Measure(float dpi)
+    {
+        return Measure(dpi, Screen.PrimaryScreen.Bounds, Screen.PrimaryScreen.DeviceName);
+    }
+
+    public static DisplayProfile Measure(float dpi, Rectangle bounds)
+    {
+        string device = null;
+        try
+        {
+            Screen[] screens = Screen.AllScreens;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                if (screens[i].Bounds == bounds || screens[i].Bounds.IntersectsWith(bounds))
+                {
+                    device = screens[i].DeviceName;
+                    break;
+                }
+            }
+        }
+        catch { }
+        return Measure(dpi, bounds, device);
+    }
+
+    public static DisplayProfile Measure(float dpi, Rectangle bounds, string deviceName)
     {
         if (dpi < 96f)
             dpi = 96f;
-        Rectangle bounds = Screen.PrimaryScreen.Bounds;
+        if (bounds.Width < 1 || bounds.Height < 1)
+            bounds = Screen.PrimaryScreen.Bounds;
         DisplayProfile p = new DisplayProfile();
         p.PhysW = bounds.Width;
         p.PhysH = bounds.Height;
@@ -39,10 +71,19 @@ internal static class DisplayScale
         float ratio = AspectRatio(p.LogicW, p.LogicH);
         p.SixteenTen = IsSixteenTen(ratio);
         p.Ultrawide = IsUltrawide(ratio);
-        p.DiagonalIn = EstimatedDiagonalInches(bounds, dpi);
+        bool hardware;
+        p.DiagonalIn = ResolveDiagonalInches(bounds, dpi, p.SixteenTen, deviceName, out hardware);
+        p.HasHardwareDiagonal = hardware;
         p.Fit = ComputeFit(p);
         p.TextFit = ComputeTextFit(p);
+        Active = p;
         return p;
+    }
+
+    public static Rectangle BoundsForCursor()
+    {
+        try { return Screen.FromPoint(Control.MousePosition).Bounds; }
+        catch { return Screen.PrimaryScreen.Bounds; }
     }
 
     /// <summary>Build a profile for tests without touching Screen.</summary>
@@ -57,6 +98,7 @@ internal static class DisplayScale
         p.LogicW = physW * 96f / dpi;
         p.LogicH = physH * 96f / dpi;
         p.DiagonalIn = diagonalIn;
+        p.HasHardwareDiagonal = diagonalIn > 0f;
         p.SixteenTen = sixteenTen;
         p.Ultrawide = IsUltrawide(AspectRatio(p.LogicW, p.LogicH));
         p.Fit = ComputeFit(p);
@@ -76,6 +118,21 @@ internal static class DisplayScale
             fit = 1f;
         int px = (int)Math.Round(dip * (dpi / 96f) * fit);
         return px < 1 ? 1 : px;
+    }
+
+    public static int DipPx(Control c, int dip)
+    {
+        float dpi = 96f;
+        try
+        {
+            if (c != null && c.IsHandleCreated)
+                dpi = c.DeviceDpi;
+        }
+        catch { }
+        if (dpi < 96f)
+            dpi = 96f;
+        float fit = Active.Fit > 0.5f ? Active.Fit : 1f;
+        return Px(dip, dpi, fit);
     }
 
     public static float ComputeFit(DisplayProfile p)
@@ -98,11 +155,24 @@ internal static class DisplayScale
         if (p.Ultrawide && fit > 0.94f && p.LogicH < 1200f)
             fit = 0.94f;
 
+        // 24" 1080p @100%: Phys/Dpi looks ~23" even on laptops, so only shrink
+        // when EDID/GDI reports a desktop-class diagonal.
+        if (IsDesktopFhd(p) && fit > 0.66f)
+            fit = 0.66f;
+
         if (fit > 1f)
             fit = 1f;
         if (fit < 0.62f)
             fit = 0.62f;
         return fit;
+    }
+
+    /// <summary>Desktop FHD ≥22" — dock should shrink more than the laptop 0.88 curve.</summary>
+    public static bool IsDesktopFhd(DisplayProfile p)
+    {
+        if (!Near(p.PhysW, 1920) || !Near(p.PhysH, 1080))
+            return false;
+        return p.HasHardwareDiagonal && p.DiagonalIn >= 22f;
     }
 
     /// <summary>Optional Point-font tighten on compact laptop panels (menus already Dip).</summary>
@@ -236,13 +306,137 @@ internal static class DisplayScale
         return ratio >= 2.0f && ratio <= 3.6f;
     }
 
+    private static float ResolveDiagonalInches(Rectangle bounds, float dpi, bool sixteenTen, string deviceName, out bool hardware)
+    {
+        hardware = false;
+        float estimated = EstimatedDiagonalInches(bounds, dpi);
+        float edid = TryEdidDiagonalInches(bounds, sixteenTen, estimated);
+        if (edid >= 10f && edid <= 45f)
+        {
+            hardware = true;
+            return edid;
+        }
+        float gdi = TryGdiDiagonalInches(deviceName);
+        if (gdi >= 10f && gdi <= 45f)
+        {
+            hardware = true;
+            return gdi;
+        }
+        // Phys/Dpi is not true inches once Windows scale is not 100%.
+        if (dpi > 96.5f)
+            return 0f;
+        if (estimated >= 10f && estimated <= 45f)
+            return estimated;
+        return 0f;
+    }
+
     private static float EstimatedDiagonalInches(Rectangle bounds, float dpi)
     {
         float w = bounds.Width / dpi;
         float h = bounds.Height / dpi;
-        float d = (float)Math.Sqrt(w * w + h * h);
-        if (d >= 10f && d <= 45f)
-            return d;
-        return 0f;
+        return (float)Math.Sqrt(w * w + h * h);
     }
+
+    private static float TryEdidDiagonalInches(Rectangle bounds, bool sixteenTen, float estimated)
+    {
+        try
+        {
+            float screenAspect = bounds.Height < 1 ? 0f : (float)bounds.Width / bounds.Height;
+            float best = 0f;
+            float bestScore = float.MaxValue;
+            using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                "root\\wmi", "SELECT MaxHorizontalImageSize, MaxVerticalImageSize FROM WmiMonitorBasicDisplayParams"))
+            using (ManagementObjectCollection list = searcher.Get())
+            {
+                foreach (ManagementObject row in list)
+                {
+                    using (row)
+                    {
+                        object ow = row["MaxHorizontalImageSize"];
+                        object oh = row["MaxVerticalImageSize"];
+                        if (ow == null || oh == null)
+                            continue;
+                        float cmW = Convert.ToSingle(ow);
+                        float cmH = Convert.ToSingle(oh);
+                        if (cmW < 5f || cmH < 5f)
+                            continue;
+                        float diagIn = (float)Math.Sqrt(cmW * cmW + cmH * cmH) / 2.54f;
+                        float aspect = cmW / cmH;
+                        bool edidTen = IsSixteenTen(aspect);
+                        float aspectDelta = Math.Abs(aspect - screenAspect);
+                        float sizeDelta = Math.Abs(diagIn - estimated);
+                        float score = aspectDelta * 40f + sizeDelta;
+                        if (sixteenTen == edidTen)
+                            score -= 2f;
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            best = diagIn;
+                        }
+                    }
+                }
+            }
+            return best;
+        }
+        catch
+        {
+            return 0f;
+        }
+    }
+
+    private static float TryGdiDiagonalInches(string deviceName)
+    {
+        IntPtr hdc = IntPtr.Zero;
+        bool own = false;
+        try
+        {
+            if (!string.IsNullOrEmpty(deviceName))
+            {
+                hdc = CreateDC(deviceName, deviceName, null, IntPtr.Zero);
+                own = hdc != IntPtr.Zero;
+            }
+            if (hdc == IntPtr.Zero)
+            {
+                hdc = GetDC(IntPtr.Zero);
+                own = false;
+            }
+            if (hdc == IntPtr.Zero)
+                return 0f;
+            int mmW = GetDeviceCaps(hdc, 4);
+            int mmH = GetDeviceCaps(hdc, 6);
+            if (mmW < 50 || mmH < 50)
+                return 0f;
+            float diagIn = (float)Math.Sqrt((double)mmW * mmW + (double)mmH * mmH) / 25.4f;
+            return diagIn;
+        }
+        catch
+        {
+            return 0f;
+        }
+        finally
+        {
+            if (hdc != IntPtr.Zero)
+            {
+                if (own)
+                    DeleteDC(hdc);
+                else
+                    ReleaseDC(IntPtr.Zero, hdc);
+            }
+        }
+    }
+
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateDC(string lpszDriver, string lpszDevice, string lpszOutput, IntPtr lpInitData);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 }

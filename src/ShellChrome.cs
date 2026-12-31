@@ -23,9 +23,10 @@ internal enum ShellView
 internal static class ShellChrome
 {
     // Design units at 96 DPI; scaled via SetDipScale (Dpi/96 * Fit).
-    private const int HoverStripDip = 24;
+    private const int HoverStripDip = 8;
     private const int PastEdgeDip = 32;
     private const int CoverSlopDip = 8;
+    private const int HoverDwellMs = 200;
     private static int HoverStripPx = HoverStripDip;
     private static int PastEdgePx = PastEdgeDip;
     private static int CoverSlopPx = CoverSlopDip;
@@ -56,6 +57,9 @@ internal static class ShellChrome
     private static uint _pidCache;
     private static int _pidKind;
     private static bool _enumFills;
+    private static Rectangle _screenBounds;
+    private static int _edgeHotTick;
+    private static bool _edgeWasHot;
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
 
@@ -68,9 +72,23 @@ internal static class ShellChrome
         HoverStripPx = DisplayScale.Px(HoverStripDip, dpi, fit);
         PastEdgePx = DisplayScale.Px(PastEdgeDip, dpi, fit);
         CoverSlopPx = DisplayScale.Px(CoverSlopDip, dpi, fit);
-        if (HoverStripPx < 12) HoverStripPx = 12;
+        if (HoverStripPx < 6) HoverStripPx = 6;
         if (PastEdgePx < 16) PastEdgePx = 16;
         if (CoverSlopPx < 4) CoverSlopPx = 4;
+    }
+
+    internal static void SetScreenBounds(Rectangle bounds)
+    {
+        if (bounds.Width > 0 && bounds.Height > 0)
+            _screenBounds = bounds;
+    }
+
+    private static Rectangle ScreenBounds()
+    {
+        if (_screenBounds.Width > 0 && _screenBounds.Height > 0)
+            return _screenBounds;
+        try { return Screen.FromPoint(Control.MousePosition).Bounds; }
+        catch { return Screen.PrimaryScreen.Bounds; }
     }
 
     internal static void Prepare(CreateParams cp)
@@ -92,17 +110,31 @@ internal static class ShellChrome
     {
         const int WM_SYSCOMMAND = 0x0112;
         const int SC_MINIMIZE = 0xF020;
-        if (m.Msg != WM_SYSCOMMAND)
+        const int WM_SIZE = 0x0005;
+        const int SIZE_MINIMIZED = 1;
+        if (m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt32() & 0xFFF0) == SC_MINIMIZE)
+            return true;
+        if (m.Msg == WM_SIZE && m.WParam.ToInt32() == SIZE_MINIMIZED)
+        {
+            RestoreIfIconic(m.HWnd);
             return false;
-        return (m.WParam.ToInt32() & 0xFFF0) == SC_MINIMIZE;
+        }
+        return false;
     }
 
     internal static void RestoreIfIconic(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero)
             return;
-        if (IsIconic(hwnd) || !IsWindowVisible(hwnd))
-            ShowWindow(hwnd, 9);
+        bool iconic = IsIconic(hwnd);
+        bool hidden = !IsWindowVisible(hwnd);
+        bool cloaked = IsCloaked(hwnd);
+        if (iconic || hidden || cloaked)
+        {
+            ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
+            if (iconic)
+                ShowWindow(hwnd, 9); // SW_RESTORE
+        }
     }
 
     internal static void PinSoon(IntPtr hwnd)
@@ -151,7 +183,11 @@ internal static class ShellChrome
     {
         try
         {
-            bool pull = pressedOnUs || pointerOnUs || PointerInEdge(edge);
+            bool buttonsDown = Control.MouseButtons != MouseButtons.None;
+            bool edgePull = PointerInEdgeDwelled(edge);
+            if (buttonsDown && !pressedOnUs && !pointerOnUs)
+                edgePull = false;
+            bool pull = pressedOnUs || pointerOnUs || edgePull;
             bool fills = RealAppFillsPrimary() || EdgeCoveredByRealApp(edge);
             bool workspace = fills || AnyWorkspaceWindow();
             if (pinned)
@@ -201,10 +237,32 @@ internal static class ShellChrome
             _comFailed = true;
     }
 
+    private static bool PointerInEdgeDwelled(ShellEdge edge)
+    {
+        bool hot = PointerInEdge(edge);
+        int now = Environment.TickCount;
+        if (!hot)
+        {
+            _edgeWasHot = false;
+            _edgeHotTick = 0;
+            return false;
+        }
+        if (!_edgeWasHot)
+        {
+            _edgeWasHot = true;
+            _edgeHotTick = now;
+            return false;
+        }
+        return unchecked(now - _edgeHotTick) >= HoverDwellMs;
+    }
+
     private static bool PointerInEdge(ShellEdge edge)
     {
         Point pt = Control.MousePosition;
-        Rectangle screen = Screen.FromPoint(pt).Bounds;
+        Rectangle screen = ScreenBounds();
+        if (!screen.Contains(pt) && pt.Y > screen.Top - PastEdgePx && pt.Y < screen.Bottom + PastEdgePx
+            && (pt.X < screen.Left || pt.X > screen.Right))
+            screen = Screen.FromPoint(pt).Bounds;
         bool inStrip;
         if (edge == ShellEdge.Top)
             inStrip = pt.Y >= screen.Top - PastEdgePx && pt.Y <= screen.Top + HoverStripPx && pt.X >= screen.Left - PastEdgePx && pt.X <= screen.Right + PastEdgePx;
@@ -233,7 +291,7 @@ internal static class ShellChrome
 
     private static bool EdgeCoveredByRealApp(ShellEdge edge)
     {
-        Rectangle screen = Screen.PrimaryScreen.Bounds;
+        Rectangle screen = ScreenBounds();
         int strip = HoverStripPx;
         POINT[] samples = new POINT[3];
         if (edge == ShellEdge.Top)
@@ -267,7 +325,7 @@ internal static class ShellChrome
             IntPtr root = Root(hwnd);
             if (IsCompanion(root) || !IsWindowVisible(root) || IsCloaked(root))
                 continue;
-            if (IsShellBackground(root) || IsMinimized(root) || IsDesktopUi(root))
+            if (IsShellBackground(root) || IsMinimized(root) || IsDesktopUi(root) || IsShellHost(root))
                 continue;
             hits++;
         }
@@ -299,7 +357,7 @@ internal static class ShellChrome
             return false;
         if (!IsWindowVisible(hwnd) || IsCloaked(hwnd) || IsCompanion(hwnd))
             return true;
-        if (IsShellBackground(hwnd) || IsMinimized(hwnd) || IsDesktopUi(hwnd))
+        if (IsShellBackground(hwnd) || IsMinimized(hwnd) || IsDesktopUi(hwnd) || IsShellHost(hwnd))
             return true;
         if (FillsPrimaryScreen(hwnd))
         {
@@ -322,7 +380,7 @@ internal static class ShellChrome
             return false;
         if (!IsWindowVisible(hwnd) || IsCloaked(hwnd) || IsCompanion(hwnd))
             return true;
-        if (IsShellBackground(hwnd) || IsMinimized(hwnd) || IsDesktopUi(hwnd))
+        if (IsShellBackground(hwnd) || IsMinimized(hwnd) || IsDesktopUi(hwnd) || IsShellHost(hwnd))
             return true;
         RECT rect;
         if (!GetWindowRect(hwnd, out rect))
@@ -333,7 +391,7 @@ internal static class ShellChrome
             return true;
         if (rect.Right < 8 || rect.Bottom < 8)
             return true;
-        Rectangle screen = Screen.PrimaryScreen.Bounds;
+        Rectangle screen = ScreenBounds();
         if (rect.Left > screen.Right - 8 || rect.Top > screen.Bottom - 8)
             return true;
         _enumWorkspace = true;
@@ -356,7 +414,7 @@ internal static class ShellChrome
                 continue;
             }
             IntPtr root = Root(hwnd);
-            if (IsShellBackground(root) || IsMinimized(root) || IsDesktopUi(root))
+            if (IsShellBackground(root) || IsMinimized(root) || IsDesktopUi(root) || IsShellHost(root))
             {
                 hwnd = GetWindow(hwnd, GW_HWNDNEXT);
                 continue;
@@ -373,7 +431,10 @@ internal static class ShellChrome
         if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd))
             return false;
         Screen screen = Screen.FromHandle(hwnd);
-        if (screen == null || !screen.Primary)
+        if (screen == null)
+            return false;
+        Rectangle dock = ScreenBounds();
+        if (screen.Bounds != dock && !dock.IntersectsWith(screen.Bounds))
             return false;
         WINDOWPLACEMENT place = new WINDOWPLACEMENT();
         place.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
@@ -418,6 +479,33 @@ internal static class ShellChrome
             _pidKind = 0;
         }
         return _pidKind == 1;
+    }
+
+    private static bool IsShellHost(IntPtr hwnd)
+    {
+        uint pid;
+        GetWindowThreadProcessId(hwnd, out pid);
+        if (pid == 0)
+            return false;
+        try
+        {
+            string name = Process.GetProcessById((int)pid).ProcessName;
+            if (name == "SearchHost" || name == "SearchApp" || name == "StartMenuExperienceHost"
+                || name == "ShellExperienceHost" || name == "ShellHost" || name == "Widgets"
+                || name == "WidgetService" || name == "LockApp")
+                return true;
+            if (name == "ApplicationFrameHost")
+            {
+                StringBuilder title = new StringBuilder(8);
+                GetWindowText(hwnd, title, title.Capacity);
+                if (title.Length == 0)
+                    return true;
+            }
+        }
+        catch
+        {
+        }
+        return false;
     }
 
     private static bool IsDesktopUi(IntPtr hwnd)
@@ -490,6 +578,9 @@ internal static class ShellChrome
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);

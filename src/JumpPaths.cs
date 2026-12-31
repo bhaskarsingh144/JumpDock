@@ -168,7 +168,18 @@ public static class JumpPaths
                 return;
             Directory.CreateDirectory(ConfigDir);
             string dst = Path.Combine(ConfigDir, "JumpDockLauncher.exe");
-            File.Copy(srcLauncher, dst, true);
+            bool copy = !File.Exists(dst);
+            if (!copy)
+            {
+                try
+                {
+                    copy = new FileInfo(srcLauncher).Length != new FileInfo(dst).Length
+                        || File.GetLastWriteTimeUtc(srcLauncher) > File.GetLastWriteTimeUtc(dst).AddSeconds(2);
+                }
+                catch { copy = true; }
+            }
+            if (copy)
+                File.Copy(srcLauncher, dst, true);
         }
         catch { }
     }

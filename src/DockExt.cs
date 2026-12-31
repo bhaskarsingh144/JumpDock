@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
@@ -142,17 +143,7 @@ public static class DockStartup
         string dir = Path.GetDirectoryName(exe) ?? "";
         try
         {
-            var t = Type.GetTypeFromProgID("WScript.Shell");
-            if (t == null)
-                return;
-            object shell = Activator.CreateInstance(t);
-            object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
-            Type st = sc.GetType();
-            st.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { exe });
-            st.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { dir });
-            st.InvokeMember("WindowStyle", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { 1 });
-            st.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "JumpDock" });
-            st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+            ShellLinkWriter.Save(lnk, exe, dir, "JumpDock");
         }
         catch { }
     }
@@ -346,29 +337,93 @@ public sealed class MenuMetrics
         return m;
     }
 
+    private static float FontFit()
+    {
+        float fit = DisplayScale.Active.Fit > 0.5f ? DisplayScale.Active.Fit : 1f;
+        float text = DisplayScale.Active.TextFit > 0.5f ? DisplayScale.Active.TextFit : 1f;
+        return fit * text;
+    }
+
     public Font MakeHeaderFont()
     {
-        return new Font("Segoe UI", HeaderPt, FontStyle.Bold);
+        return new Font("Segoe UI", HeaderPt * FontFit(), FontStyle.Bold);
     }
 
     public Font MakeHintFont()
     {
-        return new Font("Segoe UI", HintPt, FontStyle.Regular);
+        return new Font("Segoe UI", HintPt * FontFit(), FontStyle.Regular);
     }
 
     public Font MakeTitleFont()
     {
-        return new Font("Segoe UI", TitlePt, TitleStyle);
+        return new Font("Segoe UI", TitlePt * FontFit(), TitleStyle);
     }
 
     public Font MakeSubFont()
     {
-        return new Font("Segoe UI", SubPt, FontStyle.Regular);
+        return new Font("Segoe UI", SubPt * FontFit(), FontStyle.Regular);
     }
 
     public Font MakeSectionFont()
     {
-        return new Font("Segoe UI", SectionPt, FontStyle.Bold);
+        return new Font("Segoe UI", SectionPt * FontFit(), FontStyle.Bold);
+    }
+}
+
+internal static class ShellLinkWriter
+{
+    public static void Save(string lnk, string exe, string dir, string description)
+    {
+        IShellLinkW link = (IShellLinkW)new CShellLink();
+        link.SetPath(exe);
+        link.SetWorkingDirectory(dir ?? "");
+        link.SetDescription(description ?? "");
+        link.SetShowCmd(1);
+        IPersistFile file = (IPersistFile)link;
+        file.Save(lnk, true);
+        Marshal.ReleaseComObject(link);
+    }
+
+    [ComImport]
+    [Guid("00021401-0000-0000-C000-000000000046")]
+    private class CShellLink { }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("000214F9-0000-0000-C000-000000000046")]
+    private interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszFile, int cch, IntPtr pfd, uint fFlags);
+        void GetIDList(out IntPtr ppidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszName, int cch);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszDir, int cch);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszArgs, int cch);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        void GetHotkey(out short pwHotkey);
+        void SetHotkey(short wHotkey);
+        void GetShowCmd(out int piShowCmd);
+        void SetShowCmd(int iShowCmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszIconPath, int cch, out int piIcon);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+        void Resolve(IntPtr hwnd, uint fFlags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("0000010b-0000-0000-C000-000000000046")]
+    private interface IPersistFile
+    {
+        void GetClassID(out Guid pClassID);
+        [PreserveSig] int IsDirty();
+        void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+        void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+        void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+        void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
     }
 }
 

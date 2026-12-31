@@ -27,26 +27,36 @@ internal static class JumpDock
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
         catch { }
 
+        WaitForRelaunch(args);
         bool created;
         var mutex = new Mutex(true, @"Local\JumpDock", out created);
         if (!created)
-            return;
+        {
+            for (int i = 0; i < 25 && !created; i++)
+            {
+                Thread.Sleep(100);
+                try { mutex.Dispose(); } catch { }
+                mutex = new Mutex(true, @"Local\JumpDock", out created);
+            }
+            if (!created)
+            {
+                try { mutex.Dispose(); } catch { }
+                return;
+            }
+        }
         try
         {
             JumpPaths.MigrateFromWorkAppsIfNeeded();
             JumpPaths.EnsureLauncherBesideConfig();
             try
             {
-                // Keep sign-in start if the old WorkApps shortcut existed, or always ensure after migrate.
+                // Default Start with Windows off. Only migrate a leftover WorkApps shortcut.
                 string legacyLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.Startup),
                     "WorkApps Dock.lnk");
-                if (File.Exists(legacyLnk) || !DockStartup.IsEnabled())
+                if (File.Exists(legacyLnk))
                 {
-                    if (File.Exists(legacyLnk))
-                    {
-                        try { File.Delete(legacyLnk); } catch { }
-                    }
+                    try { File.Delete(legacyLnk); } catch { }
                     DockStartup.EnsureShortcut();
                 }
             }
@@ -61,6 +71,33 @@ internal static class JumpDock
             catch { }
             mutex.Dispose();
         }
+    }
+
+    private static void WaitForRelaunch(string[] args)
+    {
+        int pid = 0;
+        string[] all = args;
+        if (all == null || all.Length == 0)
+            all = Environment.GetCommandLineArgs();
+        if (all != null)
+        {
+            for (int i = 0; i < all.Length - 1; i++)
+            {
+                if (string.Equals(all[i], "--wait-pid", StringComparison.OrdinalIgnoreCase))
+                {
+                    int.TryParse(all[i + 1], out pid);
+                    break;
+                }
+            }
+        }
+        if (pid <= 0)
+            return;
+        try
+        {
+            Process p = Process.GetProcessById(pid);
+            p.WaitForExit(8000);
+        }
+        catch { }
     }
 
     private static bool WantsSeed(string[] args)
@@ -130,8 +167,8 @@ public class DockForm : Form
         _menu = SettingsUi.Menu();
         SettingsUi.MenuItem(_menu, "All apps…", delegate { OpenSettings(true); });
         SettingsUi.MenuItem(_menu, "Settings", delegate { OpenSettings(); });
-        SettingsUi.MenuItem(_menu, "Reload", delegate { AppCatalog.InvalidateScan(); Rebuild(); });
-        SettingsUi.MenuItem(_menu, "Relaunch", delegate { Relaunch(); });
+        SettingsUi.MenuItem(_menu, "Refresh dock", delegate { ReloadFromDisk(); });
+        SettingsUi.MenuItem(_menu, "Restart JumpDock", delegate { Relaunch(); });
         SettingsUi.MenuItem(_menu, "Exit", delegate { Close(); });
         // Do not set Form.ContextMenuStrip — it steals right-click from every tile.
 
@@ -248,12 +285,14 @@ public class DockForm : Form
         try { WindowsJumpList.Sync(_jumps, _cfg.items, _cfg); }
         catch { }
         _topEdge = string.IsNullOrEmpty(_cfg.edge) || string.Equals(_cfg.edge, "top", StringComparison.OrdinalIgnoreCase);
-        var b = Screen.PrimaryScreen.Bounds;
+        var b = DockScreenBounds();
         int desired = _cfg.iconSize > 0 ? _cfg.iconSize : DockDefaults.DefaultIconSize;
         int barCount = VisibleBarCount();
         float dpi = DeviceDpi;
         if (dpi < 96f) dpi = 96f;
-        DisplayProfile profile = DisplayScale.Measure(dpi);
+        DisplayProfile profile = DisplayScale.Measure(dpi, b);
+        DisplayScale.Active = profile;
+        ShellChrome.SetScreenBounds(b);
         _layout = DockLayout.For(desired, _cfg.peek, barCount, b.Width, b.Height, profile);
         // Icons are cached by pixel size — only wipe when the size actually
         // changes, otherwise every Rebuild would reload every icon via shell.
@@ -278,6 +317,20 @@ public class DockForm : Form
             _fullY = b.Bottom - _layout.BarH - _layout.ShowInset;
             _hideY = b.Bottom - _layout.Peek;
         }
+        _dockBounds = b;
+    }
+
+    private Rectangle _dockBounds;
+
+    private Rectangle DockScreenBounds()
+    {
+        try
+        {
+            if (_shown && IsHandleCreated && Left > -10000)
+                return Screen.FromHandle(Handle).Bounds;
+        }
+        catch { }
+        return DisplayScale.BoundsForCursor();
     }
 
     private int VisibleBarCount()
@@ -440,12 +493,7 @@ public class DockForm : Form
             _jump.Close();
             _jump = null;
         }
-        // The More (...) tile is the app-menu anchor: it opens the dock menu
-        // (All apps / Settings / Reload / Relaunch / Exit) instead of jumping
-        // straight into Settings.
-        PlaceBar(true, true);
-        if (_menu != null)
-            _menu.Show(tile, new Point(0, tile.Height));
+        OpenSettings(true);
     }
 
     internal double MenuScale
@@ -475,12 +523,14 @@ public class DockForm : Form
 
     private void PlaceBar(bool show, bool topmost)
     {
-        var wa = Screen.PrimaryScreen.Bounds;
+        var wa = _dockBounds.Width > 0 ? _dockBounds : DockScreenBounds();
         int left = show ? wa.Left + (wa.Width - Width) / 2 : -32000;
         int top = show ? _fullY : -32000;
         if (show && IsHandleCreated)
             ShellChrome.RestoreIfIconic(Handle);
-        if (_shown != show || Left != left || Top != top || Opacity != 1.0)
+        bool staleRest = show && (_shown == false || Left < -10000 || Top < -10000
+            || (IsHandleCreated && !Visible));
+        if (_shown != show || Left != left || Top != top || Opacity != 1.0 || staleRest)
         {
             _shown = show;
             Opacity = 1.0;
@@ -589,7 +639,7 @@ public class DockForm : Form
     /// Restart this exe after a short delay so the single-instance mutex can
     /// release — same pattern QuickView uses for its Relaunch action.
     /// </summary>
-    private void Relaunch()
+    internal void Relaunch()
     {
         try
         {
@@ -597,16 +647,11 @@ public class DockForm : Form
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
                 return;
             string dir = Path.GetDirectoryName(exe) ?? "";
-            string comspec = Environment.GetEnvironmentVariable("ComSpec");
-            if (string.IsNullOrEmpty(comspec))
-                comspec = "cmd.exe";
             Process.Start(new ProcessStartInfo
             {
-                FileName = comspec,
-                Arguments = "/c timeout /t 1 /nobreak >nul & start \"\" \"" + exe + "\"",
+                FileName = exe,
+                Arguments = "--wait-pid " + Process.GetCurrentProcess().Id,
                 WorkingDirectory = dir,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
                 UseShellExecute = false
             });
             Application.Exit();

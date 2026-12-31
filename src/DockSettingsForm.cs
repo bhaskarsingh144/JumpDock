@@ -26,6 +26,9 @@ public sealed class DockSettingsForm : Form
     private readonly SettingsButton _close;
     private readonly SettingsButton _done;
     private readonly SettingsButton _undo;
+    private readonly SettingsButton _refreshDock;
+    private readonly SettingsButton _restart;
+    private readonly SettingsButton _exitApp;
 
     private readonly SettingsChoice _iconSize;
     private readonly SettingsChoice _moreIconSize;
@@ -254,6 +257,28 @@ public sealed class DockSettingsForm : Form
         _addFile.Click += delegate { PinAddFile(); };
         _undo.Click += delegate { _appsBrowse.Undo(); };
         _done.Click += delegate { Finish(); };
+        _refreshDock = new SettingsButton("Refresh dock") { Quiet = true };
+        _restart = new SettingsButton("Restart JumpDock");
+        _exitApp = new SettingsButton("Exit") { Quiet = true };
+        _refreshDock.Click += delegate
+        {
+            if (_host != null) _host.ReloadFromDisk();
+            _appsBrowse.RefreshCatalog();
+            SetStatus("Dock refreshed", false);
+        };
+        _restart.Click += delegate
+        {
+            Finish();
+            if (_host != null) _host.Relaunch();
+        };
+        _exitApp.Click += delegate
+        {
+            Finish();
+            if (_host != null) _host.Close();
+        };
+        _footer.Controls.Add(_refreshDock);
+        _footer.Controls.Add(_restart);
+        _footer.Controls.Add(_exitApp);
         _footer.Controls.Add(_addCatalog);
         _footer.Controls.Add(_addFile);
         _footer.Controls.Add(_undo);
@@ -530,6 +555,9 @@ public sealed class DockSettingsForm : Form
         _addCatalog.Visible = index == 0;
         _addFile.Visible = index == 0;
         _undo.Visible = index == 0;
+        _refreshDock.Visible = index == 0;
+        _restart.Visible = index == 0;
+        _exitApp.Visible = index == 0;
         Relayout();
         if (index == 0) _appsBrowse.ReloadGrid();
         _header.Invalidate();
@@ -641,7 +669,17 @@ public sealed class DockSettingsForm : Form
         int pad = P(16);
         int h = P(38);
         int y = (_footer.Height - h) / 2;
-        _addCatalog.SetBounds(pad, y, P(148), h);
+        int x = pad;
+        if (_page == 0)
+        {
+            _refreshDock.SetBounds(x, y, P(112), h);
+            x = _refreshDock.Right + P(6);
+            _restart.SetBounds(x, y, P(128), h);
+            x = _restart.Right + P(6);
+            _exitApp.SetBounds(x, y, P(64), h);
+            x = _exitApp.Right + P(10);
+        }
+        _addCatalog.SetBounds(x, y, P(148), h);
         _addFile.SetBounds(_addCatalog.Right + P(8), y, P(132), h);
         _done.SetBounds(_footer.Width - pad - P(100), y, P(100), h);
         _undo.SetBounds(_done.Left - P(8) - P(76), y, P(76), h);
@@ -690,6 +728,8 @@ public sealed class DockSettingsForm : Form
     {
         int left = _page == 0 ? _addFile.Right + P(16) : P(20);
         int right = (_page == 0 ? _undo.Left : _done.Left) - P(16);
+        if (_page == 0 && left >= right)
+            left = Math.Max(P(20), right - P(80));
         TextRenderer.DrawText(e.Graphics, _status, SettingsUi.Font(this, 9f, false),
             new Rectangle(left, 0, Math.Max(1, right - left), _footer.Height),
             _statusError ? SettingsUi.Danger : SettingsUi.Muted,
